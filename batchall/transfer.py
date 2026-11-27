@@ -8,6 +8,7 @@ Size caps are enforced while reading, never from zip headers alone.
 import json
 import re
 import zipfile
+import zlib
 
 from . import logos, photos
 
@@ -106,7 +107,14 @@ class Bundle:
         try:
             with self._zf.open(info) as f:
                 data = f.read(limit + 1)
-        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, EOFError):
+        except (
+            zipfile.BadZipFile,
+            RuntimeError,
+            NotImplementedError,
+            EOFError,
+            OSError,
+            zlib.error,
+        ):
             raise TransferError(_INVALID) from None
         if len(data) > limit:
             raise TransferError(f"{name} is too large")

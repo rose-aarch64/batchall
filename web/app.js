@@ -2627,9 +2627,62 @@ function showAccount(user) {
   box.replaceChildren(
     h("span", { class: "account-name" }, user.display_name || user.handle),
     h("button", { type: "button", id: "share-open", onclick: openShareDialog }, "Share"),
+    h("button", { type: "button", id: "password-open", onclick: openPasswordDialog }, "Password"),
     h("button", { type: "button", id: "sign-out", onclick: signOut }, "Sign out"),
   );
   box.hidden = false;
+}
+
+// The signed-in user's change password dialog. The passwords go to the server exactly as typed: it applies the
+// length rules and the normalization, so the page never trims or alters them, and never logs or stores them.
+const PASSWORD_CHANGED = "Password changed. Other devices are signed out.";
+const PASSWORD_MISMATCH = "The new passwords do not match";
+
+function openPasswordDialog() {
+  const field = (id, label, autocomplete, ...extra) => {
+    const input = h("input", { id, type: "password", autocomplete, required: true });
+    return { input, label: h("label", { class: "field" }, label, input, ...extra) };
+  };
+  const current = field("pw-current", "Current password", "current-password");
+  const next = field("pw-new", "New password", "new-password", h("span", { class: "pw-hint" }, "10 to 256 characters"));
+  const repeat = field("pw-repeat", "Repeat new password", "new-password");
+  const error = h("p", { id: "pw-error", class: "pw-error", role: "alert" });
+  const cancel = h("button", { type: "button", id: "pw-cancel", onclick: () => modal.close(false) }, "Cancel");
+  const submit = h("button", { type: "submit", id: "pw-submit", class: "primary" }, "Change password");
+  const controls = [current.input, next.input, repeat.input, cancel, submit];
+  let running = false;
+
+  async function onSubmit(event) {
+    event.preventDefault();
+    if (running) return; // Enter or a second click while the request is out
+    error.textContent = "";
+    if (next.input.value !== repeat.input.value) {
+      error.textContent = PASSWORD_MISMATCH;
+      return;
+    }
+    running = true;
+    controls.forEach((c) => { c.disabled = true; });
+    try {
+      await api("POST", "/api/auth/password", { current: current.input.value, new: next.input.value });
+    } catch (err) {
+      running = false;
+      error.textContent = err.message;
+      controls.forEach((c) => { c.disabled = false; });
+      current.input.focus();
+      return;
+    }
+    modal.close(true);
+    toast(PASSWORD_CHANGED);
+  }
+
+  const form = h("form", { onsubmit: onSubmit },
+    current.label, next.label, repeat.label, error,
+    h("div", { class: "modal-actions" }, cancel, submit));
+  const box = h("div", { class: "modal password", role: "dialog", "aria-modal": "true", "aria-label": "Change password" },
+    h("p", { class: "modal-text" }, "Change password"),
+    form);
+  const modal = openModal(box);
+  current.input.focus();
 }
 
 // The owner's share link dialog. `url` is the path of the current link, or null when sharing is off.

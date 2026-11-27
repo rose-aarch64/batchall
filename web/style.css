@@ -433,6 +433,12 @@ button.danger-fill { background: var(--accent); border-color: var(--accent); }
 .share-note { margin: 0 0 18px; font-size: 13px; }
 .modal.share .modal-actions { flex-wrap: wrap; }
 
+/* Change password dialog */
+.modal.password .modal-text { margin-bottom: 4px; }
+.modal.password .field input { width: 100%; box-sizing: border-box; }
+.pw-hint { font-size: 12px; }
+.pw-error { min-height: 1.3em; margin: 12px 0 14px; font-size: 13px; color: var(--danger); }
+
 /* Unit names open the detail panel */
 button.unit-link {
   background: none; border: 0; padding: 0; text-align: left; color: inherit; font: inherit; font-weight: inherit;
@@ -668,7 +674,7 @@ body.has-bulkbar { padding-bottom: 84px; }
   #account { margin-left: auto; display: flex; align-items: center; gap: 4px; min-width: 0; }
   #account[hidden] { display: none; }
   #account .account-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  #account button { flex: none; margin-left: 4px; min-height: var(--tap); padding: 4px 12px; }
+  #account button { flex: none; margin-left: 0; min-height: var(--tap); padding: 4px 8px; }
 
   #catalog-status {
     display: block;

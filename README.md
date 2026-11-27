@@ -278,6 +278,7 @@ chmod 700 data data/users
 - Never delete `accounts.db` on its own. Account ids index the files in `data/users/`, so restore `accounts.db` together with `data/users/`. Sign-up refuses an account id that already has a data file.
 - The admin login at `/admin/login/` is rate limited like the API sign-in: five wrong passwords for one handle from one address lock that pair for five minutes, so an operator who locks themselves out waits five minutes. `/admin/` may also be restricted at the proxy.
 - `manage.py changepassword` and `manage.py createsuperuser` apply the same password rules as sign-up (10 to 256 characters, stored in NFC form).
+- Signed-in users can change their own password from the Password button at the top of the page. It asks for the current password and signs out the user's other devices.
 - With `BATCHALL_DEBUG` unset, `runserver` does not serve static files, so the admin site looks unstyled. Use `collectstatic` plus the proxy, or set `BATCHALL_DEBUG=1` for local experiments only.
 
 Try it with `.venv/bin/python manage.py runserver`. For production run gunicorn behind a reverse proxy:

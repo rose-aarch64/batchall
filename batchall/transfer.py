@@ -12,7 +12,7 @@ import re
 import zipfile
 import zlib
 
-from . import logos, photos
+from . import collection, logos, photos
 
 FORMAT = "batchall-collection"
 VERSION = 1
@@ -324,3 +324,181 @@ def export_collection(conn, out_path):
     finally:
         conn.execute("ROLLBACK")
     return counts
+
+
+_MINI_TEXT = ("note", "tag", "faction", "company", "material", "box")
+_PHOTO_FILE = re.compile(r"photos/\d+\.(jpg|png|webp)")
+
+
+def _shape(value, kind, what):
+    if not isinstance(value, kind) or isinstance(value, bool):
+        raise TransferError(f"collection.json has a malformed {what}")
+    return value
+
+
+def _optional(value, kind, what):
+    return None if value is None else _shape(value, kind, what)
+
+
+class _Importer:
+    """Writes one bundle into a database. Runs inside the caller's transaction and never commits.
+
+    `entry_ids[n]` is the destination `collection.id` for the zip's entry at position `n`, or None
+    for an entry that was skipped as unresolved. Force units refer to entries by that position.
+    """
+
+    def __init__(self, conn, bundle):
+        self.conn = conn
+        self.bundle = bundle
+        self.added = {"entries": 0, "minis": 0, "photos": 0, "forces": 0, "logos": 0, "colors": 0}
+        self.unresolved = []
+        self.warnings = []
+        self.entry_ids = []
+        self._uuids = set()
+        self._by_mul = {}
+        self._by_name = {}
+        for r in conn.execute("SELECT uuid, mul_id, chassis, model FROM units"):
+            self._uuids.add(r["uuid"])
+            if r["mul_id"] is not None:
+                self._by_mul.setdefault(int(r["mul_id"]), []).append(r["uuid"])
+            self._by_name.setdefault(self._name_key(r["chassis"], r["model"]), []).append(r["uuid"])
+
+    @staticmethod
+    def _name_key(chassis, model):
+        return collection._norm(f"{chassis or ''} {model or ''}".strip())
+
+    def resolve(self, ref):
+        """`(uuid, None)` for a unit reference found in this catalog, or `(None, reason)`."""
+        _shape(ref, dict, "unit")
+        uuid = _shape(ref["uuid"], str, "unit uuid")
+        mul_id = _optional(ref["mul_id"], int, "unit MUL id")
+        chassis = _optional(ref["chassis"], str, "unit chassis")
+        model = _optional(ref["model"], str, "unit model")
+        if uuid in self._uuids:
+            return uuid, None
+        if mul_id is not None:
+            hits = self._by_mul.get(mul_id, [])
+            if len(hits) == 1:
+                return hits[0], None
+            if hits:
+                return None, f"MUL id {mul_id} matches several units in this catalog"
+        if chassis is None and model is None:
+            return None, "the unit is known only by a uuid that is not in this catalog"
+        hits = self._by_name.get(self._name_key(chassis, model), [])
+        if len(hits) == 1:
+            return hits[0], None
+        if hits:
+            return None, "the name matches several units in this catalog"
+        return None, "no unit in this catalog matches"
+
+    @staticmethod
+    def unit_name(ref):
+        name = f"{ref['chassis'] or ''} {ref['model'] or ''}".strip()
+        return name or ref["uuid"]
+
+    def import_entries(self, entries):
+        for entry in _shape(entries, list, "entry list"):
+            _shape(entry, dict, "entry")
+            minis = _shape(entry["minis"], list, "mini list")
+            for mini in minis:
+                self._check_mini(mini)
+            box = _shape(entry["box"], str, "entry box")
+            notes = _shape(entry["notes"], str, "entry notes")
+            uuid, reason = self.resolve(entry["unit"])
+            if uuid is None:
+                self.unresolved.append({
+                    "kind": "entry", "name": self.unit_name(entry["unit"]), "qty": len(minis), "reason": reason,
+                })
+                self.entry_ids.append(None)
+                continue
+            entry_id = self._entry_for(uuid, box, notes)
+            for mini in minis:
+                self._insert_mini(entry_id, mini)
+            collection.recount(self.conn, entry_id)
+            self.entry_ids.append(entry_id)
+
+    def _entry_for(self, uuid, box, notes):
+        """The destination entry for a unit. An owned unit keeps its own box and notes."""
+        row = self.conn.execute("SELECT id FROM collection WHERE unit_uuid = ?", (uuid,)).fetchone()
+        if row is not None:
+            return row["id"]
+        cur = self.conn.execute(
+            "INSERT INTO collection (unit_uuid, qty, painted, notes, box) VALUES (?, 0, 0, ?, ?)",
+            (uuid, notes, box),
+        )
+        self.added["entries"] += 1
+        return cur.lastrowid
+
+    @staticmethod
+    def _check_mini(mini):
+        _shape(mini, dict, "mini")
+        for field in _MINI_TEXT:
+            _shape(mini[field], str, f"mini {field}")
+        if not isinstance(mini["painted"], bool):
+            raise TransferError("collection.json has a malformed mini painted")
+        photo = _optional(mini["photo"], dict, "mini photo")
+        if photo is not None and not _PHOTO_FILE.fullmatch(_shape(photo["file"], str, "photo file")):
+            raise TransferError("collection.json has a malformed photo file")
+
+    def _insert_mini(self, entry_id, mini):
+        cur = self.conn.execute(
+            "INSERT INTO copies (collection_id, note, tag, faction, company, material, painted, box) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (entry_id, *(mini[f] for f in _MINI_TEXT[:5]), int(mini["painted"]), mini["box"]),
+        )
+        self.added["minis"] += 1
+        photo = mini["photo"]
+        if photo is None:
+            return
+        data = self.bundle.read(photo["file"], photos.MAX_BYTES)
+        prepared = photos.prepare(data, photo["width"], photo["height"], photo["zoom"], photo["cx"], photo["cy"])
+        photos.store(self.conn, cur.lastrowid, prepared)
+        self.added["photos"] += 1
+
+    def run(self, data, skip_unresolved):
+        """Write everything; return True if the result may be committed."""
+        self.import_entries(data["entries"])
+        return skip_unresolved or not self.unresolved
+
+
+def import_collection(conn, zip_path, dry_run=False, skip_unresolved=False):
+    """Add the collection in a Batchall zip to `conn`, all in one transaction.
+
+    Each entry's unit is matched by uuid, then by MUL id, then by normalized chassis and model, each
+    only when it finds exactly one unit. With any entry unresolved nothing is written, unless
+    `skip_unresolved` is set, in which case the rest is imported. `dry_run` runs the same code and
+    rolls it back. `added` counts what was written, or what would be written for a dry run; it is all
+    zeros when unresolved entries block the import. Malformed input raises TransferError and leaves
+    nothing behind.
+
+    `conn` must not have a transaction open: the import begins its own.
+    """
+    if conn.in_transaction:
+        raise RuntimeError("import_collection needs a connection with no open transaction")
+    with open_bundle(zip_path) as bundle:
+        conn.execute("BEGIN")
+        try:
+            importer = _Importer(conn, bundle)
+            allowed = importer.run(bundle.data, skip_unresolved)
+        except BaseException as exc:
+            conn.rollback()
+            if isinstance(exc, TransferError):
+                raise
+            if isinstance(exc, photos.PhotoError):
+                raise TransferError(f"a mini's photo is not acceptable: {exc}") from None
+            if isinstance(exc, (KeyError, TypeError, AttributeError, ValueError)):
+                raise TransferError("collection.json is not shaped as expected") from None
+            raise
+        imported = allowed and not dry_run
+        if imported:
+            conn.commit()
+        else:
+            conn.rollback()
+    added = importer.added if allowed else dict.fromkeys(importer.added, 0)
+    return {
+        "imported": imported,
+        "dry_run": dry_run,
+        "added": added,
+        "unresolved": importer.unresolved,
+        "warnings": importer.warnings,
+    }

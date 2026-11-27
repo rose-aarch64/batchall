@@ -249,6 +249,27 @@ async function api(method, path, body) {
   return data;
 }
 
+// Posts a file as the raw request body. api() is not used because it JSON-encodes bodies. The error thrown on
+// a failed request carries the HTTP status as `status`.
+async function uploadZip(path, file) {
+  if (SHARED) throw new Error("read-only");
+  const headers = { "Content-Type": "application/zip" };
+  const token = csrfToken();
+  if (token) headers["X-CSRFToken"] = token;
+  const res = await fetch(apiUrl(path), { method: "POST", headers, body: file });
+  if (res.status === 401 && location.pathname !== "/login.html") {
+    location.href = "/login.html";
+    throw new Error("sign in required");
+  }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || `request failed (${res.status})`);
+    err.status = res.status;
+    throw err;
+  }
+  return data;
+}
+
 async function guarded(fn) {
   try {
     return await fn();
@@ -2247,6 +2268,103 @@ async function runImport() {
   });
 }
 
+// ---------- export and restore ----------
+
+// The first request for a chosen zip is always a dry run with unmatched minis skipped, so the preview shows
+// what the matched part would add. A real import is only sent from a button in that preview.
+const RESTORE_COUNTS = [
+  ["entries", "entry", "entries"], ["minis", "mini", "minis"], ["photos", "photo", "photos"],
+  ["forces", "saved force", "saved forces"], ["logos", "company logo", "company logos"],
+  ["colors", "company color", "company colors"],
+];
+const RESTORE_BUSY = "another import or export is running, try again in a moment";
+const restore = { file: null, busy: false };
+
+function restoreCounts(added) {
+  return RESTORE_COUNTS.map(([key, one, many]) => {
+    const n = added[key] || 0;
+    return `${n} ${n === 1 ? one : many}`;
+  });
+}
+
+function restoreGroup(title, lines) {
+  return lines.length
+    ? h("div", { class: "import-group" }, h("h3", {}, title), h("ul", {}, lines.map((l) => h("li", {}, l))))
+    : null;
+}
+
+const unresolvedGroup = (title, result) =>
+  restoreGroup(`${title} (${result.unresolved.length})`, result.unresolved.map((u) => `${u.qty}x ${u.name}: ${u.reason}`));
+const warningsGroup = (result) => restoreGroup("Warnings", result.warnings);
+
+function setRestoreBusy(on) {
+  restore.busy = on;
+  $("restore-check").disabled = on;
+  $("restore-file").disabled = on;
+  for (const b of $("restore-result").querySelectorAll("button")) b.disabled = on;
+}
+
+// Posts the chosen zip. Returns the result, or null after showing the error in the result area.
+async function sendRestore(query) {
+  if (restore.busy || !restore.file) return null;
+  setRestoreBusy(true);
+  try {
+    return await uploadZip("/api/collection/import" + query, restore.file);
+  } catch (err) {
+    const message = err.status === 429 ? RESTORE_BUSY : err.message;
+    $("restore-result").replaceChildren(h("p", { class: "restore-error" }, message));
+    return null;
+  } finally {
+    setRestoreBusy(false);
+  }
+}
+
+async function checkRestore() {
+  if (restore.busy) return;
+  const file = $("restore-file").files[0];
+  if (!file) {
+    $("restore-result").replaceChildren(h("p", { class: "restore-error" }, "Choose a zip file first."));
+    return;
+  }
+  restore.file = file;
+  const result = await sendRestore("?dry_run=1&skip_unresolved=1");
+  if (result) showRestorePreview(result);
+}
+
+function showRestorePreview(result) {
+  const out = $("restore-result");
+  const go = (label, query) => h("div", { class: "row" },
+    h("button", { type: "button", class: "primary", onclick: () => runRestore(query) }, label));
+  if (result.unresolved.length) {
+    // The server refuses a plain import while any mini is unmatched, so the only offer is to skip them.
+    out.replaceChildren(
+      unresolvedGroup("Cannot be matched", result),
+      h("p", { class: "muted" }, "These are left out if you import the rest."),
+      restoreGroup("The rest would add", restoreCounts(result.added)),
+      warningsGroup(result),
+      go("Import the rest", "?skip_unresolved=1"));
+  } else {
+    out.replaceChildren(restoreGroup("Would add", restoreCounts(result.added)), warningsGroup(result), go("Import now", ""));
+  }
+}
+
+async function runRestore(query) {
+  const result = await sendRestore(query);
+  if (!result) return;
+  const out = $("restore-result");
+  if (!result.imported) {
+    out.replaceChildren(h("p", { class: "restore-error" }, "Nothing was imported."),
+      unresolvedGroup("Cannot be matched", result), warningsGroup(result));
+    return;
+  }
+  out.replaceChildren(restoreGroup("Added", restoreCounts(result.added)),
+    result.unresolved.length ? unresolvedGroup("Left out", result) : null, warningsGroup(result));
+  $("restore-file").value = "";
+  restore.file = null;
+  await loadCollection();
+  await loadForces();
+}
+
 // ---------- startup ----------
 
 function fillSelect(select, options, placeholder) {
@@ -2298,6 +2416,12 @@ function setupControls() {
       $("import-text").value = (await file.text()).replace(/^﻿/, "");
     });
     event.target.value = "";
+  });
+  $("restore-check").addEventListener("click", checkRestore);
+  $("restore-file").addEventListener("change", () => {
+    // A new file needs its own check, so the old preview and its buttons go.
+    restore.file = null;
+    $("restore-result").replaceChildren();
   });
   $("import-mode").addEventListener("change", () => {
     const mul = $("import-mode").value === "mul";

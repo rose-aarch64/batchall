@@ -286,6 +286,16 @@ class Browser:
         if not found:
             raise RuntimeError(f"No element matches {selector!r}")
 
+    def set_files(self, selector, paths):
+        """Choose files on a file input, as a person picking them would, and fire its change event."""
+        found = self.ws.send(
+            "Runtime.evaluate", expression=f"document.querySelector({json.dumps(selector)})", returnByValue=False
+        )
+        object_id = found.get("result", {}).get("objectId")
+        if not object_id:
+            raise RuntimeError(f"No element matches {selector!r}")
+        self.ws.send("DOM.setFileInputFiles", files=[os.path.abspath(p) for p in paths], objectId=object_id)
+
     def resize(self, width, height):
         self.width = width
         self.height = height

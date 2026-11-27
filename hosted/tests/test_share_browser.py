@@ -28,7 +28,7 @@ EDIT_CONTROLS = (
     "#toggle-add", "#add-panel", ".tab[data-view=import]", "#tabbar [data-tab=import]", "#view-import",
     "#tray-save", "#tray-name", "#bulkbar", "#bulk-remove", "#select-all-shown", "input.sel-input",
     "#account", "#sign-out", "input.box-input", ".sel-x", ".paint-toggle", ".add-material", ".material-pill",
-    ".forces-list .danger",
+    ".forces-list .danger", "#export-link", "#restore-panel", "#restore-file", "#restore-check",
 )
 
 

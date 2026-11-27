@@ -231,6 +231,10 @@ The company logos came from Sarna. The zip is a personal backup and is not meant
 
 Importing the same zip twice adds the minis twice, and the saved forces twice. Import it once, and use `--dry-run` first.
 
+### Export and restore in the UI
+
+The Import tab has the same two steps. **Export collection** downloads `batchall-collection.zip`. Under **Restore from zip**, choose a zip and press **Check zip**: this is always a dry run that skips unmatched minis, so it writes nothing and shows what the matched part would add, every mini that cannot be matched with the reason, and any warnings. When everything matches, **Import now** imports the zip. When something does not match, the only button is **Import the rest**, which imports everything else and leaves the unmatched minis behind. The collection reloads after an import. A shared link's page has neither control.
+
 ## Hosting for several people
 
 Local mode (everything above) needs no installs and no accounts. This section is only for running one shared server where each person has their own collection. The command line still works on a hosted database and still needs nothing beyond the standard library.
@@ -296,6 +300,8 @@ batchall.example.org {
     }
 }
 ```
+
+A collection zip upload can be up to 1 GB, so a reverse proxy in front of the hosted server must allow request bodies that large. For nginx, set `client_max_body_size 1g;` in the server block; its default of 1 MB refuses most restores.
 
 `manage.py check --deploy` reports a few warnings that are policy for the proxy and host, not the app: W005, W008 and W021 cover HSTS subdomains and preload and the SSL redirect. W009 appears when the secret is short or weak, as the test key is.
 

@@ -102,6 +102,8 @@ body.shared #review-panel,
 body.shared .tab[data-view="import"],
 body.shared #tabbar [data-tab="import"],
 body.shared #view-import,
+body.shared #export-link,
+body.shared #restore-panel,
 body.shared #bulkbar,
 body.shared .sel-cell,
 body.shared .tray-save,
@@ -270,6 +272,16 @@ td select { max-width: 320px; }
 .import-group { margin-top: 12px; }
 .import-group h3 { font-size: 13px; margin: 0 0 4px; }
 .import-group ul { margin: 0; padding-left: 18px; }
+#restore-panel { margin-top: 16px; }
+#restore-panel h3 { font-size: 13px; margin: 0 0 4px; }
+.restore-error { color: var(--danger); }
+/* A link that downloads, drawn like a button. */
+a.button-link {
+  display: inline-block; color: inherit; text-decoration: none;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 6px 12px;
+  font-family: var(--sans); transition: filter var(--fade), background var(--fade);
+}
+a.button-link:hover { background: var(--row-hover); filter: brightness(1.2); }
 
 /* View switcher */
 .view-controls { display: flex; flex-wrap: wrap; gap: 8px 22px; align-items: center; margin: 0 0 12px; }
@@ -699,6 +711,11 @@ body.has-bulkbar { padding-bottom: 84px; }
   .bulkbar { bottom: calc(var(--tap) + var(--safe-bottom)); }
   body.has-bulkbar { padding-bottom: calc(var(--tap) + var(--safe-bottom) + 100px); }
   .toast { right: 12px; left: 12px; max-width: none; bottom: calc(var(--tap) + var(--safe-bottom) + 12px); }
+
+  /* Export and restore: touch-sized controls. */
+  a.button-link, #restore-panel button { min-height: var(--tap); }
+  a.button-link { display: inline-flex; align-items: center; }
+  #restore-file { max-width: 100%; }
 
   /* One tab at a time. The tray sits inside the collection section and the saved forces outside main. */
   body[data-tab="collection"] #tray,

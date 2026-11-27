@@ -66,6 +66,37 @@ def own(conn, uuid, qty=1, painted=0):
     return collection.add(conn, uuid, qty=qty, painted=painted)
 
 
+def rich_collection(conn):
+    """Own an Atlas (three minis, one detailed with a photo) and a Locust, with a logo, a color and a force.
+
+    Returns the ids: ``atlas`` and ``locust`` (entries), ``photo_mini`` (a copy) and ``force``.
+    """
+    from batchall import colors, forces, photos
+
+    atlas = own(conn, "u-atlas", qty=3)["id"]
+    locust = own(conn, "u-locust", qty=1)["id"]
+    mini = name_mini(
+        conn, atlas, note="Blue squad", tag="A1", faction="Federated Suns", company="Kell Hounds",
+        material="Resin", painted=True, box="Starter",
+    )
+    prepared = photos.prepare(b"\xff\xd8\xff\xe0photo", 800, 600, zoom=2.5, cx=0.25, cy=0.75)
+    with conn:
+        photos.store(conn, mini["id"], prepared)
+        conn.execute(
+            "INSERT INTO company_logos (key, name, content_type, data, source_title, source_url) "
+            "VALUES (?,?,?,?,?,?)",
+            ("kell hounds", "Kell Hounds", "image/png", b"\x89PNG\r\n\x1a\nlogo", "Kell Hounds",
+             "https://example.test/kh.png"),
+        )
+    colors.save(conn, "Kell Hounds", "#aa0000")
+    force = forces.save(
+        conn, "Rose lance", "lance",
+        [{"collection_id": atlas, "qty": 2}, {"collection_id": locust, "qty": 1}],
+        target_bv=3000, faction_id=1, era_id=13,
+    )
+    return {"atlas": atlas, "locust": locust, "photo_mini": mini["id"], "force": force["id"]}
+
+
 def name_mini(conn, entry_id, note="", tag="", faction="", company="", painted=False, box="", material=""):
     """Give one of an entry's minis the details given and return it.
 

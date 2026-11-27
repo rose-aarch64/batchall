@@ -120,6 +120,13 @@ class SaveTests(unittest.TestCase):
             with self.assertRaises(logos.LogoError, msg=bad):
                 self.save(bad, name="Other")
 
+    def test_check_bytes_returns_the_type_and_rejects_unsafe_svg(self):
+        self.assertEqual(logos.check_bytes(b"\x89PNG\r\n\x1a\n" + b"x"), "image/png")
+        with self.assertRaises(logos.LogoError):
+            logos.check_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'><script>x</script></svg>")
+        with self.assertRaises(logos.LogoError):
+            logos.check_bytes(b"\x89PNG\r\n\x1a\n" + b"x" * 2_000_000)
+
     def test_remove(self):
         self.save()
         self.assertTrue(logos.remove(self.conn, "eridani light horse"))

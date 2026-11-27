@@ -42,12 +42,16 @@ def _decode(image):
         data = base64.b64decode(image, validate=True)
     except (binascii.Error, ValueError):
         raise PhotoError("image is not valid base64")
+    return data, _content_type(data)
+
+
+def _content_type(data):
     if len(data) > MAX_BYTES:
         raise PhotoError("the photo is too large")
     content_type = logos.sniff(data)
     if content_type not in ALLOWED_TYPES:
         raise PhotoError("the photo must be a JPEG, PNG or WebP image")
-    return data, content_type
+    return content_type
 
 
 def _check_copy(conn, copy_id):
@@ -62,22 +66,38 @@ def summary(row):
     }
 
 
-def save(conn, copy_id, image, width, height, zoom=1, cx=0.5, cy=0.5):
-    """Store a mini's photo and crop, replacing any earlier photo."""
-    _check_copy(conn, copy_id)
-    data, content_type = _decode(image)
+def prepare(data, width, height, zoom=1, cx=0.5, cy=0.5):
+    """The checked fields of a photo, ready for ``store``. Raises PhotoError for anything not acceptable."""
+    content_type = _content_type(data)
     width = int(_number(width, "width", 1, MAX_DIMENSION))
     height = int(_number(height, "height", 1, MAX_DIMENSION))
     zoom, cx, cy = _crop(zoom, cx, cy)
+    return {
+        "data": data, "content_type": content_type, "width": width, "height": height,
+        "zoom": zoom, "cx": cx, "cy": cy,
+    }
+
+
+def store(conn, copy_id, prepared):
+    """Write a prepared photo for a mini, replacing any earlier one. Leaves the commit to the caller."""
+    conn.execute(
+        "INSERT INTO mini_photos (copy_id, content_type, data, width, height, zoom, cx, cy) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+        "ON CONFLICT(copy_id) DO UPDATE SET content_type = excluded.content_type, data = excluded.data, "
+        "width = excluded.width, height = excluded.height, zoom = excluded.zoom, cx = excluded.cx, "
+        "cy = excluded.cy, updated_at = CURRENT_TIMESTAMP",
+        (copy_id, prepared["content_type"], prepared["data"], prepared["width"], prepared["height"],
+         prepared["zoom"], prepared["cx"], prepared["cy"]),
+    )
+
+
+def save(conn, copy_id, image, width, height, zoom=1, cx=0.5, cy=0.5):
+    """Store a mini's photo and crop, replacing any earlier photo."""
+    _check_copy(conn, copy_id)
+    data, _ = _decode(image)
+    prepared = prepare(data, width, height, zoom, cx, cy)
     with conn:
-        conn.execute(
-            "INSERT INTO mini_photos (copy_id, content_type, data, width, height, zoom, cx, cy) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
-            "ON CONFLICT(copy_id) DO UPDATE SET content_type = excluded.content_type, data = excluded.data, "
-            "width = excluded.width, height = excluded.height, zoom = excluded.zoom, cx = excluded.cx, "
-            "cy = excluded.cy, updated_at = CURRENT_TIMESTAMP",
-            (copy_id, content_type, data, width, height, zoom, cx, cy),
-        )
+        store(conn, copy_id, prepared)
     return get_summary(conn, copy_id)
 
 

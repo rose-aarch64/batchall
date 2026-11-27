@@ -43,6 +43,27 @@ class PhotoTests(unittest.TestCase):
         self.assertEqual(photos.get(self.conn, self.mini), (PNG, "image/png"))
         self.assertEqual(len(photos.summaries(self.conn)), 1)
 
+    def test_prepare_returns_the_checked_fields(self):
+        prepared = photos.prepare(JPEG, 800, 600, zoom=2.5)
+        self.assertEqual(prepared, {
+            "data": JPEG, "content_type": "image/jpeg", "width": 800, "height": 600,
+            "zoom": 2.5, "cx": 0.5, "cy": 0.5,
+        })
+
+    def test_prepare_rejects_a_non_image_and_a_bad_crop(self):
+        with self.assertRaises(photos.PhotoError):
+            photos.prepare(b"hello", 800, 600)
+        with self.assertRaises(photos.PhotoError):
+            photos.prepare(JPEG, 800, 600, zoom=0)
+        with self.assertRaises(photos.PhotoError):
+            photos.prepare(JPEG, 800, 600, cx=1.5)
+
+    def test_store_does_not_commit(self):
+        photos.store(self.conn, self.mini, photos.prepare(JPEG, 800, 600))
+        self.assertEqual(photos.get(self.conn, self.mini), (JPEG, "image/jpeg"))
+        self.conn.rollback()
+        self.assertIsNone(photos.get(self.conn, self.mini))
+
     def test_set_crop_changes_only_the_crop(self):
         self.save()
         photos.set_crop(self.conn, self.mini, 3, 0.1, 0.9)

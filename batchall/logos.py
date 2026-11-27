@@ -61,6 +61,16 @@ def sniff(data):
     return None
 
 
+def check_bytes(data):
+    """The content type of logo bytes, refusing anything too large or not a safe image."""
+    if len(data) > MAX_BYTES:
+        raise LogoError("the image is unexpectedly large")
+    ctype = sniff(data)
+    if ctype is None:
+        raise LogoError("that file is not a plain PNG, JPEG, GIF or SVG image")
+    return ctype
+
+
 def safe_image_url(url):
     """Accept only an https image under Sarna's /wiki/images/ folder."""
     parsed = urlparse(url) if isinstance(url, str) else None
@@ -140,9 +150,7 @@ def save(conn, name, image_url, source_title="", fetch=None):
     if not key:
         raise LogoError("a company name is required")
     data = fetch(safe_image_url(image_url))
-    ctype = sniff(data)
-    if ctype is None:
-        raise LogoError("that file is not a plain PNG, JPEG, GIF or SVG image")
+    ctype = check_bytes(data)
     with conn:
         conn.execute(
             "INSERT INTO company_logos (key, name, content_type, data, source_title, source_url, updated_at) "

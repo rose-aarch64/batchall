@@ -101,20 +101,38 @@ class ImportTests(unittest.TestCase):
         self.assertTrue(self.run_import()["imported"])
         self.assertEqual(_entry(self.dst, "u-atlas")["qty"], 3)
 
-    def test_two_units_with_one_mul_id_is_unresolved(self):
-        self.export()
+    def _share_atlas_mul_id(self):
         with self.dst:
             self.dst.execute(
                 "INSERT INTO units (uuid, mul_id, chassis, model, kind, type, subtype, tons, weight_class, bv, pv, "
                 "year, tech_base, role) SELECT 'u-atlas-2', mul_id, chassis, 'AS7-K', kind, type, subtype, tons, "
                 "weight_class, bv, pv, year, tech_base, role FROM units WHERE uuid = 'u-atlas'"
             )
+
+    def test_a_shared_mul_id_falls_through_to_a_unique_name(self):
+        self.export()
+        self._share_atlas_mul_id()
         self.rewrite(lambda d, m: d["entries"][0]["unit"].update(uuid="other"))
         result = self.run_import()
-        self.assertFalse(result["imported"])
-        self.assertEqual(len(result["unresolved"]), 1)
-        self.assertIn("MUL id 1", result["unresolved"][0]["reason"])
-        self.assert_empty()
+        self.assertTrue(result["imported"])
+        self.assertEqual(result["unresolved"], [])
+        self.assertEqual(_entry(self.dst, "u-atlas")["qty"], 3)
+        self.assertIsNone(_entry(self.dst, "u-atlas-2"))
+
+    def test_a_shared_mul_id_with_an_ambiguous_name_is_unresolved(self):
+        self.export()
+        self._share_atlas_mul_id()
+        with self.dst:
+            self.dst.execute("UPDATE units SET chassis = 'Atlas', model = 'AS7 D' WHERE uuid = 'u-wolfhound'")
+        for model in ("AS7-D", "AS7-X"):  # a name matching several units, then one matching none
+            with self.subTest(model):
+                self.rewrite(lambda d, m: d["entries"][0]["unit"].update(uuid="other", model=model))
+                result = self.run_import()
+                self.assertFalse(result["imported"])
+                self.assertEqual(len(result["unresolved"]), 1)
+                self.assertIn("MUL id 1", result["unresolved"][0]["reason"])
+                self.assertIn("several units", result["unresolved"][0]["reason"])
+                self.assert_empty()
 
     def test_two_units_with_one_name_is_unresolved(self):
         self.export()

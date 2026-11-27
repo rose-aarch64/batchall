@@ -376,17 +376,22 @@ class _Importer:
         model = _optional(ref["model"], str, "unit model")
         if uuid in self._uuids:
             return uuid, None
+        shared = None
         if mul_id is not None:
             hits = self._by_mul.get(mul_id, [])
             if len(hits) == 1:
                 return hits[0], None
-            if hits:
-                return None, f"MUL id {mul_id} matches several units in this catalog"
+            if hits:  # several units share it: never pick one, let the name decide
+                shared = f"MUL id {mul_id} is shared by several units in this catalog and "
         if chassis is None and model is None:
+            if shared:
+                return None, shared + "the unit has no name to tell them apart"
             return None, "the unit is known only by a uuid that is not in this catalog"
         hits = self._by_name.get(self._name_key(chassis, model), [])
         if len(hits) == 1:
             return hits[0], None
+        if shared:
+            return None, shared + ("the name matches several units too" if hits else "the name matches no unit")
         if hits:
             return None, "the name matches several units in this catalog"
         return None, "no unit in this catalog matches"

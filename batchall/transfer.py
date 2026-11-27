@@ -328,6 +328,7 @@ def export_collection(conn, out_path):
 
 _MINI_TEXT = ("note", "tag", "faction", "company", "material", "box")
 _PHOTO_FILE = re.compile(r"photos/\d+\.(jpg|png|webp)")
+_MAX_INT = 2**31 - 1
 _LOGO_FILE = re.compile(r"logos/\d+\.(png|jpg|gif|webp|svg)")
 
 
@@ -495,6 +496,8 @@ class _Importer:
             name = _shape(force["name"], str, "force name")
             formation = _shape(force["formation"], str, "force formation")
             target_bv = _optional(force["target_bv"], int, "force target BV")
+            if target_bv is not None and not 0 <= target_bv <= _MAX_INT:
+                raise TransferError("collection.json has a force target BV out of range")
             notes = _shape(force["notes"], str, "force notes")
             faction_id = self._named_id("factions", force["faction"], name, "faction")
             era_id = self._named_id("eras", force["era"], name, "era")
@@ -503,8 +506,10 @@ class _Importer:
                 _shape(unit, dict, "force unit")
                 position = _shape(unit["entry"], int, "force unit entry")
                 qty = _shape(unit["qty"], int, "force unit quantity")
-                if not 0 <= position < len(self.entry_ids) or qty < 1:
-                    raise TransferError("collection.json has a malformed force unit")
+                if not 0 <= position < len(self.entry_ids):
+                    raise TransferError("collection.json has a malformed force unit entry")
+                if not 1 <= qty <= _MAX_INT:
+                    raise TransferError("collection.json has a force unit quantity out of range")
                 entry_id = self.entry_ids[position]
                 if entry_id is None:
                     self.warnings.append(f"Force {name!r}: a unit was dropped because its entry was skipped")
@@ -601,7 +606,7 @@ def import_collection(conn, zip_path, dry_run=False, skip_unresolved=False):
                 raise TransferError(f"a logo is not acceptable: {exc}") from None
             if isinstance(exc, colors.ColorError):
                 raise TransferError(f"a company color is not acceptable: {exc}") from None
-            if isinstance(exc, (KeyError, TypeError, AttributeError, ValueError)):
+            if isinstance(exc, (KeyError, TypeError, AttributeError, ValueError, OverflowError)):
                 raise TransferError("collection.json is not shaped as expected") from None
             raise
         imported = allowed and not dry_run

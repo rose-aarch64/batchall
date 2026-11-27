@@ -524,6 +524,58 @@ class ImportTests(unittest.TestCase):
                 for table in ("forces", "force_units", "company_logos", "company_colors"):
                     self.assertEqual(_count(self.dst, table), 0, table)
 
+    def _assert_rejected_and_empty(self, change):
+        self.export()
+        self.rewrite(change)
+        with self.assertRaises(transfer.TransferError):
+            self.run_import()
+        self.assert_empty()
+        for table in ("forces", "force_units", "company_logos", "company_colors"):
+            self.assertEqual(_count(self.dst, table), 0, table)
+
+    def test_a_huge_force_unit_qty_is_a_transfer_error(self):
+        self._assert_rejected_and_empty(lambda d, m: d["forces"][0]["units"][0].update(qty=10**30))
+
+    def test_a_huge_force_target_bv_is_a_transfer_error(self):
+        self._assert_rejected_and_empty(lambda d, m: d["forces"][0].update(target_bv=10**30))
+
+    def test_a_negative_force_target_bv_is_a_transfer_error(self):
+        self._assert_rejected_and_empty(lambda d, m: d["forces"][0].update(target_bv=-1))
+
+    def test_a_str_force_unit_qty_is_a_transfer_error(self):
+        self._assert_rejected_and_empty(lambda d, m: d["forces"][0]["units"][0].update(qty="2"))
+
+    def test_a_bool_force_unit_qty_is_a_transfer_error(self):
+        self._assert_rejected_and_empty(lambda d, m: d["forces"][0]["units"][0].update(qty=True))
+
+    def test_a_logo_file_missing_from_the_zip_is_a_transfer_error(self):
+        self._assert_rejected_and_empty(lambda d, m: d["company_logos"][0].update(file="logos/99.png"))
+
+    def test_two_logos_with_one_key_import_the_first_and_warn(self):
+        self.export()
+
+        def change(data, members):
+            data["company_logos"].append(dict(data["company_logos"][0], name="  KELL HOUNDS "))
+
+        self.rewrite(change)
+        result = self.run_import()
+        self.assertEqual(result["added"]["logos"], 1)
+        self.assertEqual(_count(self.dst, "company_logos"), 1)
+        self.assertEqual(self.dst.execute("SELECT name FROM company_logos").fetchone()[0], "Kell Hounds")
+        self.assertEqual(len([w for w in result["warnings"] if "KELL HOUNDS" in w]), 1)
+
+    def test_two_colors_with_one_key_import_the_first_and_warn(self):
+        self.export()
+
+        def change(data, members):
+            data["company_colors"].append({"name": " kell HOUNDS", "color": "#00ff00"})
+
+        self.rewrite(change)
+        result = self.run_import()
+        self.assertEqual(result["added"]["colors"], 1)
+        self.assertEqual(self.dst.execute("SELECT color FROM company_colors").fetchone()[0], "#AA0000")
+        self.assertEqual(len([w for w in result["warnings"] if "kell HOUNDS" in w]), 1)
+
     def test_an_open_transaction_is_refused(self):
         self.export()
         self.dst.execute("BEGIN")

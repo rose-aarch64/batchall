@@ -8,7 +8,7 @@ import json
 import sys
 from pathlib import Path
 
-from . import accountsdb, art, availability, boxes, builder, catalog, collection, config, copies, db, export, formations, forces
+from . import accountsdb, art, availability, boxes, builder, catalog, collection, config, copies, db, export, formations, forces, transfer
 from .kinds import KIND_LABELS, KINDS
 
 
@@ -205,7 +205,32 @@ def cmd_collection(args, conn):
     elif a == "remove":
         collection.remove(conn, args.id)
         _emit({"removed": args.id})
+    elif a == "export":
+        if not args.out:
+            raise ValueError("export needs --out with the path of the zip to write")
+        _emit({"exported": args.out, "counts": transfer.export_collection(conn, args.out)})
+    elif a == "import" and args.zip:
+        given = [
+            flag
+            for flag, present in (
+                ("--file", args.file != "-"),
+                ("--mul", args.mul),
+                ("--box", args.box is not None),
+                ("--painted", args.painted is not None),
+            )
+            if present
+        ]
+        if given:
+            raise ValueError(f"--zip cannot be combined with {', '.join(given)}")
+        result = transfer.import_collection(
+            conn, args.zip, dry_run=args.dry_run, skip_unresolved=args.skip_unresolved
+        )
+        _emit(result)
+        if not result["imported"] and not args.dry_run:
+            sys.exit(1)
     elif a == "import":
+        if args.dry_run or args.skip_unresolved:
+            raise ValueError("--dry-run and --skip-unresolved apply only to import --zip")
         text = sys.stdin.read() if args.file == "-" else Path(args.file).read_text(encoding="utf-8")
         _emit(
             collection.import_text(
@@ -355,7 +380,13 @@ def make_parser():
 
     col = sub.add_parser("collection", help="manage owned units")
     col.add_argument(
-        "action", choices=["list", "add", "set", "mini", "remove", "import", "boxes", "variants", "swap"]
+        "action", choices=["list", "add", "set", "mini", "remove", "import", "export", "boxes", "variants", "swap"]
+    )
+    col.add_argument("--out", help="export: path of the zip to write")
+    col.add_argument("--zip", help="import: a collection zip made by export")
+    col.add_argument("--dry-run", action="store_true", help="import --zip: report what would be added, write nothing")
+    col.add_argument(
+        "--skip-unresolved", action="store_true", help="import --zip: import the rest when some units are not found"
     )
     col.add_argument("--id", type=int, help="collection entry id (set, remove); mini id for mini")
     col.add_argument("--note", help="mini: paint note")

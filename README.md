@@ -189,6 +189,7 @@ python3 -m batchall collection list --text
 python3 -m batchall collection add --name "Atlas AS7-D" --qty 1 --painted 1
 python3 -m batchall collection import --file mylist.txt
 python3 -m batchall collection import --mul --file mul-ids.txt
+python3 -m batchall collection export --out collection.zip   # and: collection import --zip collection.zip
 python3 -m batchall build --target 5000 --formation star --mix "mech=3,vehicle=1,ba=1" --variants 3 --text
 python3 -m batchall build --target 2000 --formation lance --faction "Draconis Combine" --era "Clan Invasion" --text
 python3 -m batchall forces save --name "Scrappy Lance" --formation lance --target 2000 --units 12:1,15:2
@@ -198,6 +199,37 @@ python3 -m batchall forces list
 `python3 -m batchall <command> --help` lists every option.
 
 On a multi-user database (see below) the CLI takes `--user HANDLE` before the command to act as that account, and defaults to the first administrator. `--user` on a single-user database is an error, and `serve` is refused on a multi-user one.
+
+## Moving a collection between instances
+
+A collection zip carries your whole collection from one Batchall instance to another, for example from a local install to a hosted one.
+
+```
+python3 -m batchall collection export --out collection.zip
+python3 -m batchall collection import --zip collection.zip --dry-run
+python3 -m batchall collection import --zip collection.zip
+```
+
+`export` needs `--out`. An existing file at that path is replaced only when the export succeeds.
+
+Run `python3 -m batchall catalog import` on the new instance first. Imported minis are matched to units in that instance's catalog, by uuid, then by MUL id, then by chassis and model, each only when it finds exactly one unit.
+
+`--dry-run` runs the whole import and rolls it back, so it reports what would happen and writes nothing. If any mini cannot be matched, the import is blocked: the result lists the unresolved entries, reports `imported: false` and counts nothing as added, and the command exits 1. A dry run exits 0 either way. To preview what a partial import would add, use `--dry-run --skip-unresolved`. To import everything that does match and leave the rest behind, use `--skip-unresolved`.
+
+`--zip` cannot be combined with `--file`, `--mul`, `--box` or `--painted`.
+
+On a hosted database, put `--user HANDLE` before the command to export from or import into that account:
+
+```
+python3 -m batchall --user rose collection export --out collection.zip
+python3 -m batchall --user bob collection import --zip collection.zip
+```
+
+The zip holds every mini and its fields, photos with their crops, company logos and colors, and saved forces. It never holds catalog data or unit artwork, which each instance fetches for itself.
+
+The company logos came from Sarna. The zip is a personal backup and is not meant to be published or shared.
+
+Importing the same zip twice adds the minis twice, and the saved forces twice. Import it once, and use `--dry-run` first.
 
 ## Hosting for several people
 

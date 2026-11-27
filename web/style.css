@@ -844,6 +844,8 @@ body.has-bulkbar { padding-bottom: 84px; }
 
 @media (max-width: 360px) {
   .card-grid { grid-template-columns: minmax(0, 1fr); }
+  /* With Share, Password and Sign out beside it, the title would push the account box off a narrow screen. */
+  .topbar h1 { font-size: 16px; letter-spacing: 0.5px; }
 }
 
 @keyframes sheet-up { from { transform: translateY(100%); } }

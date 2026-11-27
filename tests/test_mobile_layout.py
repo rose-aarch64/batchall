@@ -228,6 +228,25 @@ class PhoneFoundationTests(unittest.TestCase):
         self.assertTrue(b.js("(() => { const n = document.querySelector('#account .account-name'); "
                              "return !!n && n.scrollWidth > n.clientWidth; })()"))
 
+    def test_the_account_box_fits_a_320px_phone(self):
+        b = self.open(320, 700)
+        b.js("showAccount({display_name: 'Rose', handle: 'rose'})")
+        self.assertEqual(overflow(b), 0)
+        self.assertTrue(is_visible(b, "#sign-out"))
+
+    def test_the_account_name_keeps_room_at_360(self):
+        b = self.open(360, 800)
+        b.js("showAccount({display_name: 'Rose', handle: 'rose'})")
+        width = b.js("document.querySelector('.account-name').getBoundingClientRect().width")
+        self.assertGreaterEqual(width, 30, "a short name should show in full, not as an ellipsis")
+
+    def test_the_account_box_fits_tablet_widths(self):
+        for width in (641, 700, 768, 1024):
+            with self.subTest(width=width):
+                b = self.open(width, 800, mobile=False)
+                b.js("showAccount({display_name: 'Rose', handle: 'rose'})")
+                self.assertEqual(overflow(b), 0)
+
     def test_dialogs_sit_above_the_tab_bar(self):
         b = self.open()
         b.js("(confirmDialog('Remove everything?'), 0)")

@@ -146,6 +146,20 @@ class PasswordDialogTests(LiveServerTestCase):
         self.assertNotEqual(b.js(js_text("#toast")), SUCCESS_TOAST)
         self.assertTrue(self.alice_password_is(PASSWORD))
 
+    def test_the_dialog_can_be_submitted_again_after_an_error(self):
+        b = self.sign_in()
+        track_fetch(b)
+        self.open_dialog(b)
+        fill(b, "not the password at all", NEW_PASSWORD, NEW_PASSWORD)
+        b.click("#pw-submit")
+        self.assertTrue(wait_for(b, f"{js_text('#pw-error')} === 'current password is incorrect'"))
+        fill(b, PASSWORD, NEW_PASSWORD, NEW_PASSWORD)
+        b.click("#pw-submit")
+        self.assertTrue(wait_for(b, f"!document.querySelector({json.dumps(DIALOG)})"))
+        self.assertEqual(password_calls(b), 2)
+        self.assertEqual(b.js(js_text("#toast")), SUCCESS_TOAST)
+        self.assertTrue(self.alice_password_is(NEW_PASSWORD))
+
     def test_a_short_new_password_shows_the_servers_rule(self):
         b = self.sign_in()
         self.open_dialog(b)

@@ -177,7 +177,9 @@ def _unit_ref(row):
 
 def _lookup_unit(conn, uuid):
     row = conn.execute("SELECT uuid, mul_id, chassis, model FROM units WHERE uuid = ?", (uuid,)).fetchone()
-    return _unit_ref(row) if row else None
+    if row is None:  # the catalog no longer has it; keep the uuid so nothing is lost
+        return {"uuid": uuid, "mul_id": None, "chassis": None, "model": None}
+    return _unit_ref(row)
 
 
 def _photo_ref(conn, writer, copy_id, row):

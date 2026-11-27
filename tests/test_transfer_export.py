@@ -5,7 +5,7 @@ from unittest import mock
 
 from support import make_db, rich_collection
 
-from batchall import photos, transfer
+from batchall import forces, photos, transfer
 
 
 def _all_keys(value):
@@ -86,6 +86,43 @@ class ExportTests(unittest.TestCase):
             self.assertEqual(force["era"]["name"], "Clan Invasion")
             self.assertEqual([(u["entry"], u["qty"]) for u in force["units"]], [(0, 2), (1, 1)])
             self.assertIsNone(force["units"][0]["as_unit"])
+
+    def _field_atlas_as_variant(self):
+        with self.conn:
+            self.conn.execute(
+                "INSERT INTO units (uuid, mul_id, chassis, model, kind, type, subtype, tons, weight_class, "
+                "bv, pv, year, tech_base, role) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                ("u-atlas-s", 11, "Atlas", "AS7-S", "mech", "t", "s", 100, "w", 2000, 10, 3025,
+                 "Inner Sphere", "Juggernaut"),
+            )
+        forces.save(
+            self.conn, "Proxy lance", "lance",
+            [{"collection_id": self.ids["atlas"], "qty": 1, "unit_uuid": "u-atlas-s"}],
+        )
+
+    def _proxy_unit(self):
+        with transfer.open_bundle(self.out) as bundle:
+            force = bundle.data["forces"][1]
+        self.assertEqual(force["name"], "Proxy lance")
+        return force["units"][0]["as_unit"]
+
+    def test_a_proxy_unit_in_the_catalog_keeps_all_four_fields(self):
+        self._field_atlas_as_variant()
+        self.export()
+        self.assertEqual(
+            self._proxy_unit(),
+            {"uuid": "u-atlas-s", "mul_id": 11, "chassis": "Atlas", "model": "AS7-S"},
+        )
+
+    def test_a_proxy_unit_gone_from_the_catalog_keeps_its_uuid(self):
+        self._field_atlas_as_variant()
+        with self.conn:
+            self.conn.execute("DELETE FROM units WHERE uuid = 'u-atlas-s'")
+        self.export()
+        self.assertEqual(
+            self._proxy_unit(),
+            {"uuid": "u-atlas-s", "mul_id": None, "chassis": None, "model": None},
+        )
 
     def test_no_database_ids_leak(self):
         self.export()

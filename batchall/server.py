@@ -1,7 +1,8 @@
 """Local web server: a JSON API plus the static UI in ``web/``.
 
 Binds to loopback unless told otherwise. Mutating requests must send ``Content-Type: application/json``
-(which browsers will not send cross-origin without a preflight), and the Host header must
+(which browsers will not send cross-origin without a preflight). The one exception is the zip import,
+which sends exactly ``application/zip``, a type that also needs a preflight cross-origin. The Host header must
 name this machine (localhost, or the exact address the server was started on), which blocks
 DNS-rebinding attempts. There is no login, so anyone who can reach a non-loopback address can
 change the collection.
@@ -9,14 +10,17 @@ change the collection.
 
 import json
 import mimetypes
+import os
 import re
+import tempfile
+import threading
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
 from . import (
     art, availability, boxes, builder, catalog, collection, colors, config, copies, db, details, export,
-    formations, forces, logos, palette, photos,
+    formations, forces, logos, palette, photos, transfer,
 )
 from .kinds import KIND_LABELS, KINDS
 
@@ -32,10 +36,11 @@ art_cache_dir = None
 class RawResponse:
     """A handler result that is sent as-is instead of as JSON (used for images)."""
 
-    def __init__(self, data, content_type, cache_seconds=0):
+    def __init__(self, data, content_type, cache_seconds=0, filename=None):
         self.data = data
         self.content_type = content_type
         self.cache_seconds = cache_seconds
+        self.filename = filename  # a fixed name set by the handler, never user input
 
 
 class ApiError(Exception):
@@ -400,11 +405,79 @@ def get_auth_me(conn, query, body):
     return {"mode": "local"}
 
 
+# One zip export or import runs at a time. A zip is held on disk or in memory while it is worked on.
+transfer_slot = threading.Lock()
+
+UPLOAD_CHUNK_BYTES = 1_000_000
+
+
+def receive_upload(read, length, content_type, limit):
+    """Stream a zip request body to a temporary file and return its path. The caller deletes the file."""
+    media_type = (content_type or "").split(";")[0].strip().lower()
+    if media_type != "application/zip":
+        raise ApiError("request body must be application/zip", HTTPStatus.UNSUPPORTED_MEDIA_TYPE)
+    if not length or length < 0:
+        raise ApiError("a zip file is required", HTTPStatus.LENGTH_REQUIRED)
+    if length > limit:
+        raise ApiError("the zip file is too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+    handle = tempfile.NamedTemporaryFile(delete=False, suffix=".zip")
+    try:
+        with handle:
+            remaining = length
+            while remaining:
+                chunk = read(min(UPLOAD_CHUNK_BYTES, remaining))
+                if not chunk:
+                    raise ApiError("the upload ended early")
+                remaining -= len(chunk)
+                if length - remaining > limit:
+                    raise ApiError("the zip file is too large", HTTPStatus.REQUEST_ENTITY_TOO_LARGE)
+                handle.write(chunk)
+    except BaseException:
+        os.unlink(handle.name)
+        raise
+    return handle.name
+
+
+def _take_transfer_slot():
+    if not transfer_slot.acquire(blocking=False):
+        raise ApiError("another import or export is running", HTTPStatus.TOO_MANY_REQUESTS)
+
+
+def get_collection_export(conn, query, body):
+    _take_transfer_slot()
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "collection.zip")
+            transfer.export_collection(conn, path)
+            with open(path, "rb") as f:
+                data = f.read()
+    finally:
+        transfer_slot.release()
+    return RawResponse(data, "application/zip", filename="batchall-collection.zip")
+
+
+def post_collection_import(conn, query, body):
+    _take_transfer_slot()
+    try:
+        return transfer.import_collection(
+            conn, body["zip_path"],
+            dry_run=_bool(_first(query, "dry_run", "")),
+            skip_unresolved=_bool(_first(query, "skip_unresolved", "")),
+        )
+    finally:
+        transfer_slot.release()
+
+
+# Handlers that take a streamed zip body instead of JSON, with the byte limit for each.
+UPLOAD_ROUTES = {post_collection_import: transfer.MAX_ZIP_BYTES}
+
+
 ROUTES = [
     ("GET", r"/api/auth/me", get_auth_me),
     ("GET", r"/api/meta", get_meta),
     ("GET", r"/api/catalog/search", get_catalog_search),
     ("GET", r"/api/collection", get_collection),
+    ("GET", r"/api/collection/export", get_collection_export),
     ("GET", r"/api/boxes", get_boxes),
     ("GET", r"/api/collection/(\d+)/boxes", get_entry_boxes),
     ("GET", r"/api/box-catalog", get_box_catalog),
@@ -440,6 +513,7 @@ ROUTES = [
     ("POST", r"/api/collection", post_collection),
     ("PATCH", r"/api/collection/(\d+)", patch_collection),
     ("DELETE", r"/api/collection/(\d+)", delete_collection),
+    ("POST", r"/api/collection/import", post_collection_import),
     ("POST", r"/api/import", post_import),
     ("POST", r"/api/build", post_build),
     ("GET", r"/api/forces", get_forces),
@@ -503,6 +577,8 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", raw.content_type)
         self.send_header("Content-Length", str(len(raw.data)))
         self.send_header("X-Content-Type-Options", "nosniff")
+        if raw.filename:
+            self.send_header("Content-Disposition", f'attachment; filename="{raw.filename}"')
         # An image opened on its own page (an SVG could carry script) gets no script, no network and no origin.
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; sandbox")
         self.send_header(
@@ -548,8 +624,18 @@ class Handler(BaseHTTPRequestHandler):
             if route_method != method:
                 continue
             conn = db.connect(self.server.db_path)
+            upload_path = None
             try:
-                body = self._read_body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
+                if handler in UPLOAD_ROUTES:
+                    # The server speaks HTTP/1.0, so the connection closes after each response and
+                    # an upload refused before its body is read cannot leak into the next request.
+                    upload_path = receive_upload(
+                        self.rfile.read, int(self.headers.get("Content-Length") or 0),
+                        self.headers.get("Content-Type", ""), UPLOAD_ROUTES[handler],
+                    )
+                    body = {"zip_path": upload_path}
+                else:
+                    body = self._read_body() if method in ("POST", "PUT", "PATCH", "DELETE") else {}
                 result = handler(conn, query, body, *m.groups())
                 if isinstance(result, RawResponse):
                     return self._send_raw(result)
@@ -560,6 +646,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             finally:
                 conn.close()
+                if upload_path:
+                    os.unlink(upload_path)
         status = HTTPStatus.METHOD_NOT_ALLOWED if matched_path else HTTPStatus.NOT_FOUND
         return self._send_json({"error": "no such endpoint"}, status)
 

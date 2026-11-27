@@ -535,21 +535,34 @@ class _Importer:
         self.warnings.append(f"Force {force_name!r}: {what} {name!r} not found in this catalog, left blank")
         return None
 
-    def _proxy_uuid(self, entry_id, as_unit, force_name):
-        """The proxy variant to keep for a force unit, '' to field it as owned."""
+    def _proxy_uuid(self, entry_id, as_unit, qty, force_name):
+        """The proxy variant to keep for a force unit, '' to field it as owned.
+
+        A proxy that cannot be kept is listed as unresolved, so by default it blocks the import.
+        """
         if as_unit is None:
             return ""
         uuid, _reason = self.resolve(as_unit)
-        own = self.conn.execute("SELECT unit_uuid FROM collection WHERE id = ?", (entry_id,)).fetchone()[0]
-        if uuid == own:
+        own = self.conn.execute(
+            "SELECT c.unit_uuid AS uuid, u.chassis AS chassis, u.model AS model "
+            "FROM collection c JOIN units u ON u.uuid = c.unit_uuid WHERE c.id = ?",
+            (entry_id,),
+        ).fetchone()
+        if uuid == own["uuid"]:
             return ""
-        if uuid is None or uuid not in {v["uuid"] for v in collection.variants(self.conn, entry_id)}:
-            self.warnings.append(
-                f"Force {force_name!r}: {self.unit_name(as_unit)} is not a variant available for "
-                f"{own}, fielded as owned"
-            )
-            return ""
-        return uuid
+        if uuid is None:
+            reason = "the proxy unit is not in this catalog"
+        elif uuid not in {v["uuid"] for v in collection.variants(self.conn, entry_id)}:
+            reason = "the proxy unit is not a variant available for the owned unit"
+        else:
+            return uuid
+        name = self.unit_name(as_unit)
+        self.unresolved.append({"kind": "force_unit", "name": name, "qty": qty, "reason": reason})
+        self.warnings.append(
+            f"Force {force_name!r}: {name} is not a variant available for "
+            f"{self.unit_name(own)}, fielded as owned"
+        )
+        return ""
 
     def import_forces(self, forces):
         for force in _shape(forces, list, "force list"):
@@ -575,7 +588,7 @@ class _Importer:
                 if entry_id is None:
                     self.warnings.append(f"Force {name!r}: a unit was dropped because its entry was skipped")
                     continue
-                key = (entry_id, self._proxy_uuid(entry_id, unit["as_unit"], name))
+                key = (entry_id, self._proxy_uuid(entry_id, unit["as_unit"], qty, name))
                 merged[key] = merged.get(key, 0) + qty
             if not merged:
                 self.warnings.append(f"Force {name!r} was skipped because none of its units were imported")
@@ -642,10 +655,11 @@ def import_collection(conn, zip_path, dry_run=False, skip_unresolved=False):
     """Add the collection in a Batchall zip to `conn`, all in one transaction.
 
     Each entry's unit is matched by uuid, then by MUL id, then by normalized chassis and model, each
-    only when it finds exactly one unit. With any entry unresolved nothing is written, unless
-    `skip_unresolved` is set, in which case the rest is imported. `dry_run` runs the same code and
-    rolls it back. `added` counts what was written, or what would be written for a dry run; it is all
-    zeros when unresolved entries block the import. Malformed input raises TransferError and leaves
+    only when it finds exactly one unit. A force unit's proxy variant must resolve the same way and be
+    a variant of its entry. With any entry or force unit unresolved nothing is written, unless
+    `skip_unresolved` is set, in which case the rest is imported and such force units are fielded as
+    owned. `dry_run` runs the same code and rolls it back. `added` counts what was written, or what
+    would be written for a dry run; it is all zeros when unresolved items block the import. Malformed input raises TransferError and leaves
     nothing behind.
 
     `conn` must not have a transaction open: the import begins its own.

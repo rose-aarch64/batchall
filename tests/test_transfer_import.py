@@ -380,18 +380,51 @@ class ImportTests(unittest.TestCase):
         proxies = [r for r in self._force_units(self.dst) if r["as_uuid"]]
         self.assertEqual([(r["name"], r["as_uuid"], r["qty"]) for r in proxies], [("u-atlas", "u-atlas-s", 1)])
 
-    def test_proxy_variant_missing_in_the_destination_is_dropped_with_a_warning(self):
+    def test_proxy_variant_missing_in_the_destination_blocks_the_import(self):
         self._proxy_force()
         self.export()
         result = self.run_import()
+        self.assertFalse(result["imported"])
+        self.assertEqual(len(result["unresolved"]), 1)
+        (item,) = result["unresolved"]
+        self.assertEqual((item["kind"], item["name"], item["qty"]), ("force_unit", "Atlas AS7-S", 1))
+        self.assertIn("not in this catalog", item["reason"])
+        self.assert_empty()
+        self.assertEqual(_count(self.dst, "forces"), 0)
+
+    def test_skip_unresolved_fields_a_missing_proxy_as_owned(self):
+        self._proxy_force()
+        self.export()
+        result = self.run_import(skip_unresolved=True)
+        self.assertTrue(result["imported"])
         self.assertEqual(result["added"]["forces"], 2)
+        self.assertEqual([item["kind"] for item in result["unresolved"]], ["force_unit"])
         self.assertEqual([r for r in self._force_units(self.dst) if r["as_uuid"]], [])
-        self.assertTrue(any("Proxy lance" in w for w in result["warnings"]))
+        warnings = [w for w in result["warnings"] if "Proxy lance" in w]
+        self.assertEqual(len(warnings), 1)
+        self.assertIn("Atlas AS7-D", warnings[0])
+        self.assertNotIn("u-atlas", warnings[0])
         proxy_force = [f for f in self._force_rows(self.dst) if f["name"] == "Proxy lance"][0]
         count = self.dst.execute(
             "SELECT SUM(qty) FROM force_units WHERE force_id = ?", (proxy_force["id"],)
         ).fetchone()[0]
         self.assertEqual(count, 1)
+
+    def test_a_proxy_that_is_not_a_variant_of_the_entry_is_unresolved(self):
+        self.export()
+
+        def change(data, members):
+            locust = next(e["unit"] for e in data["entries"] if e["unit"]["uuid"] == "u-locust")
+            atlas_unit = next(u for u in data["forces"][0]["units"] if data["entries"][u["entry"]]["unit"]["uuid"] == "u-atlas")
+            atlas_unit["as_unit"] = dict(locust)
+
+        self.rewrite(change)
+        result = self.run_import()
+        self.assertFalse(result["imported"])
+        (item,) = result["unresolved"]
+        self.assertEqual((item["kind"], item["qty"]), ("force_unit", 2))
+        self.assertIn("not a variant", item["reason"])
+        self.assert_empty()
 
     def test_force_units_collide_on_the_same_unit_and_sum(self):
         self.export()

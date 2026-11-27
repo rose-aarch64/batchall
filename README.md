@@ -214,7 +214,7 @@ python3 -m batchall collection import --zip collection.zip
 
 Run `python3 -m batchall catalog import` on the new instance first. Imported minis are matched to units in that instance's catalog, by uuid, then by MUL id, then by chassis and model, each only when it finds exactly one unit.
 
-`--dry-run` runs the whole import and rolls it back, so it reports what would happen and writes nothing. If any mini cannot be matched, the import is blocked: the result lists the unresolved entries, reports `imported: false` and counts nothing as added, and the command exits 1. A dry run exits 0 either way. To preview what a partial import would add, use `--dry-run --skip-unresolved`. To import everything that does match and leave the rest behind, use `--skip-unresolved`.
+`--dry-run` runs the whole import and rolls it back, so it reports what would happen and writes nothing. If any mini cannot be matched, or a saved force fields a proxy variant that this catalog does not have for that unit, the import is blocked: the result lists the unresolved items, reports `imported: false` and counts nothing as added, and the command exits 1. A dry run exits 0 either way. To preview what a partial import would add, use `--dry-run --skip-unresolved`. To import everything that does match and leave the rest behind, use `--skip-unresolved`.
 
 `--zip` cannot be combined with `--file`, `--mul`, `--box` or `--painted`.
 

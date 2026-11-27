@@ -12,7 +12,7 @@ import re
 import zipfile
 import zlib
 
-from . import collection, logos, photos
+from . import collection, colors, logos, photos
 
 FORMAT = "batchall-collection"
 VERSION = 1
@@ -328,6 +328,7 @@ def export_collection(conn, out_path):
 
 _MINI_TEXT = ("note", "tag", "faction", "company", "material", "box")
 _PHOTO_FILE = re.compile(r"photos/\d+\.(jpg|png|webp)")
+_LOGO_FILE = re.compile(r"logos/\d+\.(png|jpg|gif|webp|svg)")
 
 
 def _shape(value, kind, what):
@@ -460,9 +461,114 @@ class _Importer:
         photos.store(self.conn, cur.lastrowid, prepared)
         self.added["photos"] += 1
 
+    def _named_id(self, table, ref, force_name, what):
+        """The destination id of a faction or era found by exact name, or None with a warning."""
+        if ref is None:
+            return None
+        _shape(ref, dict, f"force {what}")
+        name = _shape(ref["name"], str, f"force {what} name")
+        rows = self.conn.execute(f"SELECT id FROM {table} WHERE name = ?", (name,)).fetchall()
+        if len(rows) == 1:
+            return rows[0]["id"]
+        self.warnings.append(f"Force {force_name!r}: {what} {name!r} not found in this catalog, left blank")
+        return None
+
+    def _proxy_uuid(self, entry_id, as_unit, force_name):
+        """The proxy variant to keep for a force unit, '' to field it as owned."""
+        if as_unit is None:
+            return ""
+        uuid, _reason = self.resolve(as_unit)
+        own = self.conn.execute("SELECT unit_uuid FROM collection WHERE id = ?", (entry_id,)).fetchone()[0]
+        if uuid == own:
+            return ""
+        if uuid is None or uuid not in {v["uuid"] for v in collection.variants(self.conn, entry_id)}:
+            self.warnings.append(
+                f"Force {force_name!r}: {self.unit_name(as_unit)} is not a variant available for "
+                f"{own}, fielded as owned"
+            )
+            return ""
+        return uuid
+
+    def import_forces(self, forces):
+        for force in _shape(forces, list, "force list"):
+            _shape(force, dict, "force")
+            name = _shape(force["name"], str, "force name")
+            formation = _shape(force["formation"], str, "force formation")
+            target_bv = _optional(force["target_bv"], int, "force target BV")
+            notes = _shape(force["notes"], str, "force notes")
+            faction_id = self._named_id("factions", force["faction"], name, "faction")
+            era_id = self._named_id("eras", force["era"], name, "era")
+            merged = {}
+            for unit in _shape(force["units"], list, "force unit list"):
+                _shape(unit, dict, "force unit")
+                position = _shape(unit["entry"], int, "force unit entry")
+                qty = _shape(unit["qty"], int, "force unit quantity")
+                if not 0 <= position < len(self.entry_ids) or qty < 1:
+                    raise TransferError("collection.json has a malformed force unit")
+                entry_id = self.entry_ids[position]
+                if entry_id is None:
+                    self.warnings.append(f"Force {name!r}: a unit was dropped because its entry was skipped")
+                    continue
+                key = (entry_id, self._proxy_uuid(entry_id, unit["as_unit"], name))
+                merged[key] = merged.get(key, 0) + qty
+            if not merged:
+                self.warnings.append(f"Force {name!r} was skipped because none of its units were imported")
+                continue
+            cur = self.conn.execute(
+                "INSERT INTO forces (name, formation, target_bv, faction_id, era_id, notes) VALUES (?, ?, ?, ?, ?, ?)",
+                (name, formation, target_bv, faction_id, era_id, notes),
+            )
+            for (entry_id, as_uuid), qty in merged.items():
+                self.conn.execute(
+                    "INSERT INTO force_units (force_id, collection_id, as_uuid, qty) VALUES (?, ?, ?, ?)",
+                    (cur.lastrowid, entry_id, as_uuid, qty),
+                )
+            self.added["forces"] += 1
+
+    def import_logos(self, items):
+        for item in _shape(items, list, "logo list"):
+            _shape(item, dict, "logo")
+            name = _shape(item["name"], str, "logo name")
+            key = logos.key_of(name)
+            source_title = _shape(item["source_title"], str, "logo source title")
+            source_url = _shape(item["source_url"], str, "logo source URL")
+            file = _shape(item["file"], str, "logo file")
+            if not key or not _LOGO_FILE.fullmatch(file):
+                raise TransferError("collection.json has a malformed logo")
+            if self.conn.execute("SELECT 1 FROM company_logos WHERE key = ?", (key,)).fetchone():
+                self.warnings.append(f"Logo {name.strip()!r} was skipped because one already exists for that company")
+                continue
+            data = self.bundle.read(file, logos.MAX_BYTES)
+            content_type = logos.check_bytes(data)
+            self.conn.execute(
+                "INSERT INTO company_logos (key, name, content_type, data, source_title, source_url) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (key, name.strip(), content_type, data, source_title, source_url),
+            )
+            self.added["logos"] += 1
+
+    def import_colors(self, items):
+        for item in _shape(items, list, "color list"):
+            _shape(item, dict, "color")
+            name = _shape(item["name"], str, "color name")
+            key = colors.key_of(name)
+            if not key:
+                raise TransferError("collection.json has a malformed color")
+            color = colors.normalize(item["color"])
+            if self.conn.execute("SELECT 1 FROM company_colors WHERE key = ?", (key,)).fetchone():
+                self.warnings.append(f"Color for {name.strip()!r} was skipped because one already exists")
+                continue
+            self.conn.execute(
+                "INSERT INTO company_colors (key, name, color) VALUES (?, ?, ?)", (key, name.strip(), color)
+            )
+            self.added["colors"] += 1
+
     def run(self, data, skip_unresolved):
         """Write everything; return True if the result may be committed."""
         self.import_entries(data["entries"])
+        self.import_forces(data["forces"])
+        self.import_logos(data["company_logos"])
+        self.import_colors(data["company_colors"])
         return skip_unresolved or not self.unresolved
 
 
@@ -491,6 +597,10 @@ def import_collection(conn, zip_path, dry_run=False, skip_unresolved=False):
                 raise
             if isinstance(exc, photos.PhotoError):
                 raise TransferError(f"a mini's photo is not acceptable: {exc}") from None
+            if isinstance(exc, logos.LogoError):
+                raise TransferError(f"a logo is not acceptable: {exc}") from None
+            if isinstance(exc, colors.ColorError):
+                raise TransferError(f"a company color is not acceptable: {exc}") from None
             if isinstance(exc, (KeyError, TypeError, AttributeError, ValueError)):
                 raise TransferError("collection.json is not shaped as expected") from None
             raise

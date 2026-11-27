@@ -58,7 +58,7 @@ class ImportTests(unittest.TestCase):
         self.export()
         result = self.run_import()
         self.assertTrue(result["imported"])
-        self.assertEqual(result["added"], {"entries": 2, "minis": 4, "photos": 1, "forces": 0, "logos": 0, "colors": 0})
+        self.assertEqual(result["added"], {"entries": 2, "minis": 4, "photos": 1, "forces": 1, "logos": 1, "colors": 1})
         self.assertEqual(result["unresolved"], [])
         fields = ("note", "tag", "faction", "company", "material", "painted", "box")
         src_minis = [tuple(m[f] for f in fields) for m in _minis(self.src, self.ids["atlas"])]
@@ -187,7 +187,7 @@ class ImportTests(unittest.TestCase):
         result = self.run_import(dry_run=True)
         self.assertFalse(result["imported"])
         self.assertTrue(result["dry_run"])
-        self.assertEqual(result["added"], {"entries": 2, "minis": 4, "photos": 1, "forces": 0, "logos": 0, "colors": 0})
+        self.assertEqual(result["added"], {"entries": 2, "minis": 4, "photos": 1, "forces": 1, "logos": 1, "colors": 1})
         self.assert_empty()
 
     def test_dry_run_leaves_an_owned_entry_unchanged(self):
@@ -315,6 +315,214 @@ class ImportTests(unittest.TestCase):
                 with self.assertRaises(transfer.TransferError):
                     self.run_import(skip_unresolved=True)
                 self.assert_empty()
+
+    def _force_rows(self, conn):
+        return conn.execute("SELECT * FROM forces ORDER BY id").fetchall()
+
+    def _force_units(self, conn):
+        return conn.execute(
+            "SELECT u.name AS name, fu.as_uuid AS as_uuid, fu.qty AS qty FROM force_units fu "
+            "JOIN (SELECT c.id AS id, c.unit_uuid AS name FROM collection c) u ON u.id = fu.collection_id "
+            "ORDER BY u.name, fu.as_uuid"
+        ).fetchall()
+
+    def test_force_round_trips_with_faction_and_era(self):
+        self.export()
+        result = self.run_import()
+        self.assertEqual(result["added"]["forces"], 1)
+        (force,) = self._force_rows(self.dst)
+        self.assertEqual((force["name"], force["formation"], force["target_bv"]), ("Rose lance", "lance", 3000))
+        self.assertEqual((force["faction_id"], force["era_id"]), (1, 13))
+        units = [(r["name"], r["as_uuid"], r["qty"]) for r in self._force_units(self.dst)]
+        self.assertEqual(units, [("u-atlas", "", 2), ("u-locust", "", 1)])
+
+    def test_force_faction_found_by_name_when_ids_differ(self):
+        self.export()
+        with self.dst:
+            self.dst.execute("UPDATE factions SET id = 51 WHERE id = 1")
+            self.dst.execute("UPDATE eras SET id = 63 WHERE id = 13")
+        self.run_import()
+        (force,) = self._force_rows(self.dst)
+        self.assertEqual((force["faction_id"], force["era_id"]), (51, 63))
+
+    def test_force_with_an_unknown_era_keeps_the_force_and_warns(self):
+        self.export()
+        with self.dst:
+            self.dst.execute("DELETE FROM eras WHERE id = 13")
+        result = self.run_import()
+        (force,) = self._force_rows(self.dst)
+        self.assertEqual((force["faction_id"], force["era_id"]), (1, None))
+        self.assertTrue(any("Clan Invasion" in w for w in result["warnings"]))
+
+    def _add_variant(self, conn):
+        with conn:
+            conn.execute(
+                "INSERT INTO units (uuid, mul_id, chassis, model, kind, type, subtype, tons, weight_class, bv, pv, "
+                "year, tech_base, role) SELECT 'u-atlas-s', 90, chassis, 'AS7-S', kind, type, subtype, tons, "
+                "weight_class, bv, pv, year, tech_base, role FROM units WHERE uuid = 'u-atlas'"
+            )
+
+    def _proxy_force(self):
+        from batchall import forces
+
+        self._add_variant(self.src)
+        forces.save(
+            self.src, "Proxy lance", "lance",
+            [{"collection_id": self.ids["atlas"], "qty": 1, "unit_uuid": "u-atlas-s"}],
+        )
+
+    def test_proxy_variant_is_kept_when_it_is_a_variant_of_the_entry(self):
+        self._proxy_force()
+        self._add_variant(self.dst)
+        self.export()
+        result = self.run_import()
+        self.assertEqual(result["added"]["forces"], 2)
+        proxies = [r for r in self._force_units(self.dst) if r["as_uuid"]]
+        self.assertEqual([(r["name"], r["as_uuid"], r["qty"]) for r in proxies], [("u-atlas", "u-atlas-s", 1)])
+
+    def test_proxy_variant_missing_in_the_destination_is_dropped_with_a_warning(self):
+        self._proxy_force()
+        self.export()
+        result = self.run_import()
+        self.assertEqual(result["added"]["forces"], 2)
+        self.assertEqual([r for r in self._force_units(self.dst) if r["as_uuid"]], [])
+        self.assertTrue(any("Proxy lance" in w for w in result["warnings"]))
+        proxy_force = [f for f in self._force_rows(self.dst) if f["name"] == "Proxy lance"][0]
+        count = self.dst.execute(
+            "SELECT SUM(qty) FROM force_units WHERE force_id = ?", (proxy_force["id"],)
+        ).fetchone()[0]
+        self.assertEqual(count, 1)
+
+    def test_force_units_collide_on_the_same_unit_and_sum(self):
+        self.export()
+
+        def change(data, members):
+            units = data["forces"][0]["units"]
+            units.append({"entry": units[0]["entry"], "as_unit": None, "qty": 3})
+
+        self.rewrite(change)
+        self.run_import()
+        units = [(r["name"], r["as_uuid"], r["qty"]) for r in self._force_units(self.dst)]
+        self.assertEqual(units, [("u-atlas", "", 5), ("u-locust", "", 1)])
+
+    def test_a_proxy_that_is_the_entrys_own_unit_is_stored_empty(self):
+        self.export()
+
+        def change(data, members):
+            unit = data["entries"][data["forces"][0]["units"][0]["entry"]]["unit"]
+            data["forces"][0]["units"][0]["as_unit"] = dict(unit)
+
+        self.rewrite(change)
+        self.run_import()
+        units = [(r["name"], r["as_uuid"], r["qty"]) for r in self._force_units(self.dst)]
+        self.assertEqual(units, [("u-atlas", "", 2), ("u-locust", "", 1)])
+
+    def test_force_units_of_a_skipped_entry_are_dropped_with_a_warning(self):
+        self.export()
+        self.rewrite(lambda d, m: d["entries"][0]["unit"].update(uuid="other", mul_id=None, model="AS7-X"))
+        result = self.run_import(skip_unresolved=True)
+        units = [(r["name"], r["qty"]) for r in self._force_units(self.dst)]
+        self.assertEqual(units, [("u-locust", 1)])
+        self.assertEqual(result["added"]["forces"], 1)
+        self.assertTrue(any("Rose lance" in w for w in result["warnings"]))
+
+    def test_a_force_left_with_no_units_is_skipped_with_a_warning(self):
+        self.export()
+        self.rewrite(lambda d, m: (
+            d["entries"][0]["unit"].update(uuid="other", mul_id=None, model="AS7-X"),
+            d["entries"][1]["unit"].update(uuid="other2", mul_id=None, model="X"),
+        ))
+        result = self.run_import(skip_unresolved=True)
+        self.assertEqual(result["added"]["forces"], 0)
+        self.assertEqual(_count(self.dst, "forces"), 0)
+        self.assertTrue(any("Rose lance" in w for w in result["warnings"]))
+
+    def test_logos_and_colors_round_trip(self):
+        self.export()
+        result = self.run_import()
+        self.assertEqual((result["added"]["logos"], result["added"]["colors"]), (1, 1))
+        src = self.src.execute("SELECT * FROM company_logos").fetchone()
+        dst = self.dst.execute("SELECT * FROM company_logos").fetchone()
+        for field in ("key", "name", "content_type", "data", "source_title", "source_url"):
+            self.assertEqual(dst[field], src[field], field)
+        color = self.dst.execute("SELECT * FROM company_colors").fetchone()
+        self.assertEqual((color["key"], color["name"], color["color"]), ("kell hounds", "Kell Hounds", "#AA0000"))
+
+    def test_an_existing_logo_or_color_is_kept_and_warned_about(self):
+        with self.dst:
+            self.dst.execute(
+                "INSERT INTO company_logos (key, name, content_type, data) VALUES ('kell hounds', 'kell hounds', "
+                "'image/png', ?)", (b"\x89PNG\r\n\x1a\nmine",),
+            )
+            self.dst.execute("INSERT INTO company_colors (key, name, color) VALUES ('kell hounds', 'kell hounds', '#112233')")
+        self.export()
+        result = self.run_import()
+        self.assertEqual((result["added"]["logos"], result["added"]["colors"]), (0, 0))
+        self.assertEqual(self.dst.execute("SELECT data FROM company_logos").fetchone()[0], b"\x89PNG\r\n\x1a\nmine")
+        self.assertEqual(self.dst.execute("SELECT color FROM company_colors").fetchone()[0], "#112233")
+        self.assertEqual(len([w for w in result["warnings"] if "Kell Hounds" in w]), 2)
+
+    def test_dry_run_reports_forces_logos_and_colors_without_writing(self):
+        self.export()
+        result = self.run_import(dry_run=True)
+        self.assertEqual(
+            (result["added"]["forces"], result["added"]["logos"], result["added"]["colors"]), (1, 1, 1)
+        )
+        for table in ("forces", "force_units", "company_logos", "company_colors"):
+            self.assertEqual(_count(self.dst, table), 0, table)
+
+    def test_blocked_import_reports_zero_forces_logos_and_colors(self):
+        self.export()
+        self.rewrite(lambda d, m: d["entries"][0]["unit"].update(uuid="other", mul_id=None, model="AS7-X"))
+        result = self.run_import()
+        self.assertEqual((result["added"]["forces"], result["added"]["logos"], result["added"]["colors"]), (0, 0, 0))
+        for table in ("forces", "company_logos", "company_colors"):
+            self.assertEqual(_count(self.dst, table), 0, table)
+
+    def test_an_svg_with_script_in_the_logo_member_rolls_everything_back(self):
+        self.export()
+
+        def change(data, members):
+            name = data["company_logos"][0]["file"]
+            members[name] = b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>"
+
+        self.rewrite(change)
+        with self.assertRaises(transfer.TransferError):
+            self.run_import()
+        self.assert_empty()
+        for table in ("forces", "force_units", "company_logos", "company_colors"):
+            self.assertEqual(_count(self.dst, table), 0, table)
+
+    def test_wrongly_shaped_force_logo_and_color_data_rolls_everything_back(self):
+        self.export()
+        shapes = {
+            "force name is a number": lambda d, m: d["forces"][0].update(name=5),
+            "force units is a string": lambda d, m: d["forces"][0].update(units="x"),
+            "force unit entry is out of range": lambda d, m: d["forces"][0]["units"][0].update(entry=99),
+            "force unit entry is negative": lambda d, m: d["forces"][0]["units"][0].update(entry=-1),
+            "force unit qty is zero": lambda d, m: d["forces"][0]["units"][0].update(qty=0),
+            "force faction is a string": lambda d, m: d["forces"][0].update(faction="Federated Suns"),
+            "force target_bv is a string": lambda d, m: d["forces"][0].update(target_bv="3000"),
+            "force is missing units": lambda d, m: d["forces"][0].pop("units"),
+            "logo file is a photo path": lambda d, m: d["company_logos"][0].update(file="photos/1.jpg"),
+            "logo name is empty": lambda d, m: d["company_logos"][0].update(name="  "),
+            "logo list is a dict": lambda d, m: d.update(company_logos={}),
+            "color is not hex": lambda d, m: d["company_colors"][0].update(color="red"),
+            "color is a number": lambda d, m: d["company_colors"][0].update(color=5),
+            "color name is missing": lambda d, m: d["company_colors"][0].pop("name"),
+        }
+        with open(self.zip, "rb") as f:
+            pristine = f.read()
+        for label, change in shapes.items():
+            with self.subTest(label):
+                with open(self.zip, "wb") as f:
+                    f.write(pristine)
+                self.rewrite(change)
+                with self.assertRaises(transfer.TransferError):
+                    self.run_import(skip_unresolved=True)
+                self.assert_empty()
+                for table in ("forces", "force_units", "company_logos", "company_colors"):
+                    self.assertEqual(_count(self.dst, table), 0, table)
 
     def test_an_open_transaction_is_refused(self):
         self.export()

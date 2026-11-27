@@ -9,6 +9,7 @@ import datetime
 import json
 import os
 import re
+import struct
 import zipfile
 import zlib
 
@@ -126,8 +127,68 @@ class Bundle:
         return data
 
 
+_EOCD = struct.Struct("<4s4H2LH")
+_EOCD_SIG = b"PK\x05\x06"
+_EOCD64 = struct.Struct("<4sQ2H2L4Q")
+_EOCD64_SIG = b"PK\x06\x06"
+_LOCATOR = struct.Struct("<4sLQL")
+_LOCATOR_SIG = b"PK\x06\x07"
+# A central directory entry is 46 fixed bytes plus its name, extra field and comment. Bundle names
+# are under 30 bytes and archivers add well under 200 bytes of extra fields, so this is generous.
+_MAX_ENTRY_BYTES = 300
+
+
+def _directory_extent(f):
+    """`(entries, size)` of the central directory as the end records declare it, or None.
+
+    Finds the records the way `zipfile` does, so the size checked here is the size it will read.
+    """
+    f.seek(0, os.SEEK_END)
+    file_size = f.tell()
+    if file_size < _EOCD.size:
+        return None
+    start = max(file_size - (1 << 16) - _EOCD.size, 0)
+    f.seek(start)
+    tail = f.read()
+    pos = len(tail) - _EOCD.size
+    if not (tail.startswith(_EOCD_SIG, pos) and tail.endswith(b"\0\0")):
+        pos = tail.rfind(_EOCD_SIG)
+        if pos < 0 or len(tail) - pos < _EOCD.size:
+            return None
+    fields = _EOCD.unpack_from(tail, pos)
+    entries, size = max(fields[3], fields[4]), fields[5]
+    at = start + pos
+    if at < _LOCATOR.size:
+        return entries, size
+    f.seek(at - _LOCATOR.size)
+    sig, _disk, record_at, _disks = _LOCATOR.unpack(f.read(_LOCATOR.size))
+    if sig != _LOCATOR_SIG:
+        return entries, size
+    before = at - _LOCATOR.size - _EOCD64.size
+    for offset in (record_at, before):
+        if 0 <= offset <= before:
+            f.seek(offset)
+            record = f.read(_EOCD64.size)
+            if record.startswith(_EOCD64_SIG):
+                fields = _EOCD64.unpack(record)
+                return max(fields[6], fields[7]), fields[8]
+    return None
+
+
+def _check_directory(path):
+    """Refuse a zip whose central directory is too big before `zipfile` parses it into memory."""
+    with open(path, "rb") as f:
+        extent = _directory_extent(f)
+    if extent is None:
+        raise TransferError(_INVALID)
+    entries, size = extent
+    if entries > MAX_MEMBERS or size > MAX_MEMBERS * _MAX_ENTRY_BYTES:
+        raise TransferError("zip has too many files")
+
+
 def open_bundle(path):
     """Open and validate a bundle; raise TransferError if it is unsafe."""
+    _check_directory(path)
     try:
         zf = zipfile.ZipFile(path)
     except (zipfile.BadZipFile, RuntimeError, NotImplementedError):

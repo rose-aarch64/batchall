@@ -2,13 +2,14 @@
 
 import json
 import logging
+import os
 import urllib.parse
 from http import HTTPStatus
 
 from django.conf import settings
 from django.core.exceptions import RequestDataTooBig as TooBig
 from django.core.exceptions import SuspiciousOperation
-from django.http import HttpResponse, JsonResponse, RawPostDataException
+from django.http import HttpResponse, JsonResponse, RawPostDataException, UnreadablePostError
 
 from batchall import db, server
 
@@ -63,6 +64,8 @@ def _send(result):
         response["X-Content-Type-Options"] = "nosniff"
         response["Content-Security-Policy"] = IMAGE_CSP
         response["Cache-Control"] = f"private, max-age={result.cache_seconds}" if result.cache_seconds else NO_STORE
+        if result.filename:
+            response["Content-Disposition"] = f'attachment; filename="{result.filename}"'
         return response
     response = JsonResponse(result, safe=False, json_dumps_params={"ensure_ascii": False})
     response["Cache-Control"] = NO_STORE
@@ -120,11 +123,42 @@ def dispatch(request, path, *, open_conn, allowed=None):
     if failure is not None:
         return failure
 
+    upload_limit = server.UPLOAD_ROUTES.get(handler)
+    if upload_limit is None:
+        try:
+            body = _read_body(request) if request.method in BODY_METHODS else {}
+        except server.ApiError as exc:
+            return _error(str(exc), exc.status)
+        return _run(request, full_path, handler, found, body, open_conn)
+
     try:
-        body = _read_body(request) if request.method in BODY_METHODS else {}
+        upload_path = _receive_upload(request, upload_limit)
     except server.ApiError as exc:
         return _error(str(exc), exc.status)
+    try:
+        return _run(request, full_path, handler, found, {"zip_path": upload_path}, open_conn)
+    finally:
+        os.unlink(upload_path)
 
+
+def _receive_upload(request, limit):
+    """Stream a zip body to a temporary file and return its path. The caller deletes the file.
+
+    The body is read only through ``request.read``: ``request.body`` would hold it all in memory
+    and is capped by DATA_UPLOAD_MAX_MEMORY_SIZE, which a real collection zip exceeds.
+    """
+    try:
+        length = int(request.META.get("CONTENT_LENGTH") or 0)
+    except ValueError:
+        raise server.ApiError("Content-Length is not a number")
+    try:
+        return server.receive_upload(request.read, length, request.META.get("CONTENT_TYPE", ""), limit)
+    except UnreadablePostError:
+        raise server.ApiError("the upload ended early")
+
+
+def _run(request, full_path, handler, found, body, open_conn):
+    """Open the connection, check row ownership, and call the handler with ``body``."""
     query = urllib.parse.parse_qs(request.META.get("QUERY_STRING", ""), keep_blank_values=False)
     groups = found.groups()
     try:

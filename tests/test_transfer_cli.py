@@ -112,6 +112,18 @@ class TransferCliTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("--out", json.loads(result.stdout)["error"])
 
+    def test_a_directory_as_zip_or_out_is_a_json_error(self):
+        folder = self.dir / "folder"
+        folder.mkdir()
+        for args in (("collection", "import", "--zip", str(folder)), ("collection", "export", "--out", str(folder))):
+            with self.subTest(args=args):
+                result = self.cli(self.src, *args)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(result.stderr, "")
+                self.assertIn("error", json.loads(result.stdout))
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), [])
+        self.assertFalse((self.dir / "folder.part").exists())
+
     def test_zip_with_mul_is_an_error(self):
         self.own_some(self.src)
         self.ok(self.src, "collection", "export", "--out", self.zip)

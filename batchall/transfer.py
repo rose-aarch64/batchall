@@ -20,8 +20,6 @@ VERSION = 1
 
 MAX_MEMBERS = 20_000
 MAX_JSON_BYTES = 64_000_000
-MAX_PHOTO_BYTES = photos.MAX_BYTES
-MAX_LOGO_BYTES = logos.MAX_BYTES
 MAX_TOTAL_BYTES = 2_000_000_000
 MAX_ZIP_BYTES = 1_000_000_000
 
@@ -479,16 +477,22 @@ class _Importer:
                 })
                 self.entry_ids.append(None)
                 continue
-            entry_id = self._entry_for(uuid, box, notes)
+            entry_id = self._entry_for(uuid, box, notes, self.unit_name(entry["unit"]))
             for mini in minis:
                 self._insert_mini(entry_id, mini)
             collection.recount(self.conn, entry_id)
             self.entry_ids.append(entry_id)
 
-    def _entry_for(self, uuid, box, notes):
-        """The destination entry for a unit. An owned unit keeps its own box and notes."""
-        row = self.conn.execute("SELECT id FROM collection WHERE unit_uuid = ?", (uuid,)).fetchone()
+    def _entry_for(self, uuid, box, notes, name):
+        """The destination entry for a unit. An owned unit keeps its own box and notes, with a warning."""
+        row = self.conn.execute("SELECT id, box, notes FROM collection WHERE unit_uuid = ?", (uuid,)).fetchone()
         if row is not None:
+            for field, value in (("box", box), ("notes", notes)):
+                if value and value != row[field]:
+                    self.warnings.append(
+                        f"{name}: {field} {value!r} from the zip was not applied, "
+                        f"the unit is already owned with {field} {row[field]!r}"
+                    )
             return row["id"]
         cur = self.conn.execute(
             "INSERT INTO collection (unit_uuid, qty, painted, notes, box) VALUES (?, 0, 0, ?, ?)",
@@ -671,6 +675,11 @@ def import_collection(conn, zip_path, dry_run=False, skip_unresolved=False):
         try:
             importer = _Importer(conn, bundle)
             allowed = importer.run(bundle.data, skip_unresolved)
+            imported = allowed and not dry_run
+            if imported:
+                conn.commit()
+            else:
+                conn.rollback()
         except BaseException as exc:
             conn.rollback()
             if isinstance(exc, TransferError):
@@ -682,13 +691,8 @@ def import_collection(conn, zip_path, dry_run=False, skip_unresolved=False):
             if isinstance(exc, colors.ColorError):
                 raise TransferError(f"a company color is not acceptable: {exc}") from None
             if isinstance(exc, (KeyError, TypeError, AttributeError, ValueError, OverflowError)):
-                raise TransferError("collection.json is not shaped as expected") from None
+                raise TransferError("collection.json is not shaped as expected") from exc
             raise
-        imported = allowed and not dry_run
-        if imported:
-            conn.commit()
-        else:
-            conn.rollback()
     added = importer.added if allowed else dict.fromkeys(importer.added, 0)
     return {
         "imported": imported,

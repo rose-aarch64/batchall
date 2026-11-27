@@ -75,7 +75,7 @@ Failures even if the feature appears to work:
 Rose picked option 1 after discussing the upload risk. Hosted sign-up is invite-only, so hostile
 uploads are not the main concern. The cheap safety checks below stay in.
 
-Build in two stages. Stage 1 is the core, CLI and `manage.py` command, and is enough to migrate.
+Build in two stages. Stage 1 is the core, CLI and the README, and is enough to migrate.
 Stage 2 is the UI and the upload and download routes.
 
 ## Zip layout
@@ -169,7 +169,7 @@ Applied while reading, not by trusting the zip's own headers:
   share-link build slot, and answer 429 when it is taken. This is a new, small piece of code.
 - Neither route is added to the share-link allow-list (`/s/<token>/api` must stay read-only and must
   not expose export).
-- UI: an Export button on the collection page, and a "Restore from zip" section on the Import tab that
+- UI: an Export link on the Import tab, and a "Restore from zip" section on the same tab that
   runs a dry run first, shows the result, then confirms. The text import is unchanged.
 - Tests: route tests for both servers, share links refuse both routes, one browser test for the Import tab.
 

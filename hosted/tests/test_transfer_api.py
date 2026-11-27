@@ -10,7 +10,7 @@ from unittest import mock
 from django.conf import settings
 from django.test import Client
 
-from batchall import collection, db, photos, server
+from batchall import collection, db, photos, server, transfer
 from hosted.tests.share_fixture import JPEG, ShareFixture
 
 EXPORT = "/api/collection/export"
@@ -181,6 +181,18 @@ class TransferApiTests(ShareFixture):
             for name in source.namelist():
                 target.writestr(name, BIG_PHOTO if name in photo_names else source.read(name))
         return out.getvalue()
+
+    def test_a_temp_file_already_gone_keeps_the_handlers_response(self):
+        def import_and_remove(conn, zip_path, **kwargs):
+            os.unlink(zip_path)
+            return {"imported": True}
+
+        data = self.export(self.alice_client).content
+        with mock.patch.object(transfer, "import_collection", import_and_remove):
+            result = self.upload(self.bob_client, data)
+        self.assertEqual(result.status_code, 200, result.content)
+        self.assertEqual(result.json(), {"imported": True})
+        self.assertNoTempFiles()
 
     def test_a_taken_slot_gives_429(self):
         data = self.export(self.alice_client).content

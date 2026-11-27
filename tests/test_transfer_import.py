@@ -220,6 +220,52 @@ class ImportTests(unittest.TestCase):
         atlas = _entry(self.dst, "u-atlas")
         self.assertEqual(atlas["id"], entry["id"])
         self.assertEqual((atlas["qty"], atlas["box"], atlas["notes"]), (4, "Mine", "My notes"))
+        self.assertIn(
+            "Atlas AS7-D: box 'Theirs' from the zip was not applied, the unit is already owned with box 'Mine'",
+            result["warnings"],
+        )
+        self.assertIn(
+            "Atlas AS7-D: notes 'Their notes' from the zip was not applied, "
+            "the unit is already owned with notes 'My notes'",
+            result["warnings"],
+        )
+
+    def test_a_matching_or_empty_box_and_notes_give_no_warning(self):
+        from batchall import collection
+
+        collection.add(self.dst, "u-atlas", qty=1, notes="Same", box="")
+        with self.src:
+            self.src.execute("UPDATE collection SET box = '', notes = 'Same' WHERE id = ?", (self.ids["atlas"],))
+        self.export()
+        result = self.run_import()
+        self.assertEqual([w for w in result["warnings"] if "from the zip was not applied" in w], [])
+
+    def test_a_failing_commit_rolls_back_and_leaves_no_transaction(self):
+        import sqlite3
+
+        self.export()
+
+        class FailingCommit:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+            def commit(self):
+                raise sqlite3.OperationalError("disk I/O error")
+
+        with self.assertRaises(sqlite3.OperationalError):
+            transfer.import_collection(FailingCommit(self.dst), self.zip)
+        self.assert_empty()
+
+    def test_a_mapped_shape_error_keeps_its_cause(self):
+        self.export()
+        self.rewrite(lambda d, m: d["entries"][1]["minis"][0].pop("note"))
+        with self.assertRaises(transfer.TransferError) as ctx:
+            self.run_import()
+        self.assertEqual(str(ctx.exception), "collection.json is not shaped as expected")
+        self.assertIsInstance(ctx.exception.__cause__, KeyError)
 
     def test_a_new_entry_takes_the_zips_box_and_notes(self):
         with self.src:

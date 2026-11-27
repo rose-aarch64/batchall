@@ -231,6 +231,8 @@ The company logos came from Sarna. The zip is a personal backup and is not meant
 
 Importing the same zip twice adds the minis twice, and the saved forces twice. Import it once, and use `--dry-run` first.
 
+The server builds an export in a temporary file and then sends it from memory, so it briefly needs memory about equal to the size of the zip; exports are normally a few megabytes. An uploaded zip is written to a temporary file while it is received, so on a host where `/tmp` is a RAM disk (tmpfs) an upload uses that much memory.
+
 ### Export and restore in the UI
 
 The Import tab has the same two steps. **Export collection** downloads `batchall-collection.zip`. Under **Restore from zip**, choose a zip and press **Check zip**: this is always a dry run that skips unmatched minis, so it writes nothing and shows what the matched part would add, every mini that cannot be matched with the reason, and any warnings. When everything matches, **Import now** imports the zip. When something does not match, the only button is **Import the rest**, which imports everything else and leaves the unmatched minis behind. The collection reloads after an import. A shared link's page has neither control.
@@ -301,7 +303,7 @@ batchall.example.org {
 }
 ```
 
-A collection zip upload can be up to 1 GB, so a reverse proxy in front of the hosted server must allow request bodies that large. For nginx, set `client_max_body_size 1g;` in the server block; its default of 1 MB refuses most restores.
+A collection zip upload can be up to 1 GB, so a reverse proxy in front of the hosted server must allow request bodies that large. For nginx, set `client_max_body_size 1g;` in the server block; its default of 1 MB refuses most restores. Raise `proxy_read_timeout` there too, since a large restore can take longer than its default of 60 seconds. When the proxy gives up first, the import may still finish on the server, so the page asks you to reload and check the collection before trying again.
 
 `manage.py check --deploy` reports a few warnings that are policy for the proxy and host, not the app: W005, W008 and W021 cover HSTS subdomains and preload and the SSL redirect. W009 appears when the secret is short or weak, as the test key is.
 

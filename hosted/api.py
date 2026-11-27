@@ -1,5 +1,6 @@
 """The /api/ adapter: runs ``batchall.server.ROUTES`` handlers against the signed-in user's database."""
 
+import contextlib
 import json
 import logging
 import os
@@ -138,7 +139,8 @@ def dispatch(request, path, *, open_conn, allowed=None):
     try:
         return _run(request, full_path, handler, found, {"zip_path": upload_path}, open_conn)
     finally:
-        os.unlink(upload_path)
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(upload_path)
 
 
 def _receive_upload(request, limit):

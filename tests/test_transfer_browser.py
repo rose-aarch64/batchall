@@ -16,6 +16,8 @@ from batchall import db, server, transfer
 
 WAIT_SECONDS = 10
 BUSY_MESSAGE = "another import or export is running, try again in a moment"
+UNKNOWN_MESSAGE = "The import may have finished even though this page did not get an answer."
+TOO_LARGE_MESSAGE = "the zip is too large for this server (check the proxy's body limit)"
 
 
 def _unresolvable_copy(source, target):
@@ -173,12 +175,56 @@ class TransferBrowserTests(unittest.TestCase):
         self.wait_for(b, "document.querySelector('#restore-result').textContent.includes('Added')", "the import did not finish")
         self.assertEqual(self.atlas_minis(), 6)
 
+    def preview_then_fail_import(self, b, response):
+        """Show a real preview, then make the next request answer with `response` (JS) and press the button."""
+        self.check(b, self.zip_path)
+        self.wait_for(b, "[...document.querySelectorAll('#restore-result button')].length > 0", "no preview appeared")
+        b.js(f"window.fetch = () => {response}")
+        b.click("#restore-result button")
+
+    def test_a_timed_out_import_says_it_may_have_finished_and_offers_no_retry(self):
+        for label, response in (
+            ("504", "Promise.resolve(new Response('<html>Gateway Timeout</html>', { status: 504 }))"),
+            ("network", "Promise.reject(new TypeError('Failed to fetch'))"),
+        ):
+            with self.subTest(label):
+                b = self.open()
+                self.preview_then_fail_import(b, response)
+                self.wait_for(b, f"document.querySelector('#restore-result').textContent.includes({json.dumps(UNKNOWN_MESSAGE)})",
+                              "the may-have-finished message was not shown")
+                self.assertEqual(self.result_buttons(b), [])
+                self.assertEqual(b.js("document.querySelector('#restore-file').files.length"), 0)
+                b.click("#restore-check")
+                self.wait_for(b, "document.querySelector('#restore-result').textContent.includes('Choose a zip file')",
+                              "a check without choosing the file again was sent")
+
+    def test_a_refused_import_keeps_the_servers_message(self):
+        b = self.open()
+        body = json.dumps(json.dumps({"error": "collection.json is not shaped as expected"}))
+        self.preview_then_fail_import(b, f"Promise.resolve(new Response({body}, {{ status: 400 }}))")
+        self.wait_for(b, "document.querySelector('#restore-result').textContent.includes('not shaped as expected')",
+                      "the server's message was not shown")
+        self.assertNotIn(UNKNOWN_MESSAGE, self.result_text(b))
+
+    def test_a_413_without_a_body_names_the_size_limit(self):
+        b = self.open()
+        b.js("window.fetch = () => Promise.resolve(new Response('<html>Too Large</html>', { status: 413 }))")
+        self.check(b, self.zip_path)
+        self.wait_for(b, f"document.querySelector('#restore-result').textContent.includes({json.dumps(TOO_LARGE_MESSAGE)})",
+                      "the size-limit message was not shown")
+
+    def test_export_hint_explains_a_tiny_json_download(self):
+        b = self.open()
+        self.assertTrue(is_visible(b, "#export-hint"))
+        self.assertIn("tiny .json file", b.js("document.querySelector('#export-hint').textContent"))
+
     def test_shared_class_hides_export_and_restore(self):
         # The shared view itself is served only by the hosted app (hosted/tests/test_share_browser.py checks
         # these controls there). Here the stylesheet rule the shared view relies on is checked directly.
         b = self.open()
         b.js("document.body.classList.add('shared')")
         self.assertFalse(is_visible(b, "#export-link"))
+        self.assertFalse(is_visible(b, "#export-hint"))
         self.assertFalse(is_visible(b, "#restore-panel"))
 
     def test_phone_layout_has_no_sideways_scroll(self):

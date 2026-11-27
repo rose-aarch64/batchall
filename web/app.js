@@ -250,7 +250,9 @@ async function api(method, path, body) {
 }
 
 // Posts a file as the raw request body. api() is not used because it JSON-encodes bodies. The error thrown on
-// a failed request carries the HTTP status as `status`.
+// a failed request carries the HTTP status as `status`; a network failure has none.
+const ZIP_TOO_LARGE = "the zip is too large for this server (check the proxy's body limit)";
+
 async function uploadZip(path, file) {
   if (SHARED) throw new Error("read-only");
   const headers = { "Content-Type": "application/zip" };
@@ -263,7 +265,9 @@ async function uploadZip(path, file) {
   }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
-    const err = new Error(data.error || `request failed (${res.status})`);
+    // A proxy that refuses a large body answers 413 with a page of its own, not JSON.
+    const fallback = res.status === 413 ? ZIP_TOO_LARGE : `request failed (${res.status})`;
+    const err = new Error(data.error || fallback);
     err.status = res.status;
     throw err;
   }
@@ -2278,6 +2282,8 @@ const RESTORE_COUNTS = [
   ["colors", "company color", "company colors"],
 ];
 const RESTORE_BUSY = "another import or export is running, try again in a moment";
+const RESTORE_UNKNOWN = "The import may have finished even though this page did not get an answer. "
+  + "Reload the page and check your collection before trying again.";
 const restore = { file: null, busy: false };
 
 function restoreCounts(added) {
@@ -2304,15 +2310,22 @@ function setRestoreBusy(on) {
   for (const b of $("restore-result").querySelectorAll("button")) b.disabled = on;
 }
 
-// Posts the chosen zip. Returns the result, or null after showing the error in the result area.
-async function sendRestore(query) {
+// Posts the chosen zip. Returns the result, or null after showing the error in the result area. A real import
+// that fails without a clear answer (a network error or a 5xx, such as a proxy timeout) may still have been
+// committed, so the file is cleared and must be chosen again before anything can be sent.
+async function sendRestore(query, real = false) {
   if (restore.busy || !restore.file) return null;
   setRestoreBusy(true);
   try {
     return await uploadZip("/api/collection/import" + query, restore.file);
   } catch (err) {
-    const message = err.status === 429 ? RESTORE_BUSY : err.message;
+    const unknown = real && (err.status === undefined || err.status >= 500);
+    const message = unknown ? RESTORE_UNKNOWN : err.status === 429 ? RESTORE_BUSY : err.message;
     $("restore-result").replaceChildren(h("p", { class: "restore-error" }, message));
+    if (unknown) {
+      $("restore-file").value = "";
+      restore.file = null;
+    }
     return null;
   } finally {
     setRestoreBusy(false);
@@ -2349,7 +2362,7 @@ function showRestorePreview(result) {
 }
 
 async function runRestore(query) {
-  const result = await sendRestore(query);
+  const result = await sendRestore(query, true);
   if (!result) return;
   const out = $("restore-result");
   if (!result.imported) {

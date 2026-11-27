@@ -142,6 +142,16 @@ class TransferRouteTests(unittest.TestCase):
         self.assertEqual(self.collection_size(), 0)
         self.assertEqual(self.leftovers(), [])
 
+    def test_a_temp_file_already_gone_keeps_the_handlers_response(self):
+        def import_and_remove(conn, zip_path, **kwargs):
+            os.unlink(zip_path)
+            return {"imported": True}
+
+        with mock.patch.object(transfer, "import_collection", import_and_remove):
+            status, result = self.post_zip(self.exported())
+        self.assertEqual((status, result), (200, {"imported": True}))
+        self.assertEqual(self.leftovers(), [])
+
     def test_other_mutating_routes_still_need_json(self):
         status, _ = self.json(self.target, "POST", "/api/import", b'{"text": ""}', "application/zip")
         self.assertEqual(status, 415)

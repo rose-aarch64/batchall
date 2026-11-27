@@ -506,7 +506,7 @@ def main(argv=None):
         sys.exit(1)
     try:
         args.func(args, conn)
-    except (ValueError, FileNotFoundError, json.JSONDecodeError) as exc:
+    except (ValueError, OSError, json.JSONDecodeError) as exc:
         _emit({"error": str(exc)})
         sys.exit(1)
     finally:

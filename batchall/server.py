@@ -8,6 +8,7 @@ DNS-rebinding attempts. There is no login, so anyone who can reach a non-loopbac
 change the collection.
 """
 
+import contextlib
 import json
 import mimetypes
 import os
@@ -645,9 +646,12 @@ class Handler(BaseHTTPRequestHandler):
             except (ValueError, KeyError, TypeError) as exc:
                 return self._send_json({"error": str(exc)}, HTTPStatus.BAD_REQUEST)
             finally:
-                conn.close()
-                if upload_path:
-                    os.unlink(upload_path)
+                try:
+                    conn.close()
+                finally:
+                    if upload_path:
+                        with contextlib.suppress(FileNotFoundError):
+                            os.unlink(upload_path)
         status = HTTPStatus.METHOD_NOT_ALLOWED if matched_path else HTTPStatus.NOT_FOUND
         return self._send_json({"error": "no such endpoint"}, status)
 
